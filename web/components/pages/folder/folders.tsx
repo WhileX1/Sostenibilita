@@ -2,10 +2,14 @@
 
 import { FolderView } from "./FolderView";
 
-// Three thin wrappers that bind `FolderView` to a fixed area, so each
+// Four thin wrappers that bind `FolderView` to a fixed area, so each
 // `WindowDefinition.Component` matches the registry's `ComponentType`
 // signature (no props). Imported statically by the registry — folders
 // are tiny, lazy-loading them via `next/dynamic` would buy nothing.
+export function GeneralFolder() {
+  return <FolderView area="General" />;
+}
+
 export function EnvironmentalFolder() {
   return <FolderView area="Environmental" />;
 }

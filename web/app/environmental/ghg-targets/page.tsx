@@ -3,6 +3,6 @@
 import { useOpenWindowOnMount } from "@/lib/windows/useOpenWindowOnMount";
 
 export default function Page() {
-  useOpenWindowOnMount("social/value-chain-workers");
+  useOpenWindowOnMount("environmental/ghg-targets");
   return null;
 }

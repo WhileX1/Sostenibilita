@@ -32,6 +32,42 @@ const BUILTINS: Record<
   floor: { arity: 1, fn: (args, pos) => Math.floor(toNum(args[0], pos)) },
   ceil: { arity: 1, fn: (args, pos) => Math.ceil(toNum(args[0], pos)) },
   round: { arity: 1, fn: (args, pos) => Math.round(toNum(args[0], pos)) },
+
+  // VSME §30 / GHG Protocol emission-factor helpers. Convenience for
+  // SME users that want to populate Scope 1/2 directly from their
+  // raw utility readings rather than running the calculation by hand.
+  //
+  //   gas_m3_to_tco2(m3)   → tCO₂eq from natural-gas combustion.
+  //                          Factor 1.98 kg CO₂/m³ — average of the
+  //                          ISPRA 2023 inventory range for
+  //                          industrial natural gas (HHV-based).
+  //                          Multiplied by 1e-3 to convert kg → t.
+  //
+  //   kwh_to_tco2_it(kwh)  → tCO₂eq from Italian-grid electricity,
+  //                          location-based per VSME §30(b). Factor
+  //                          0.2526 kg CO₂eq/kWh — ISPRA's 2022
+  //                          national average (Rapporto 363/2024).
+  //                          Italy's grid is decarbonising, so this
+  //                          number will need updating yearly; the
+  //                          year is baked into the function name
+  //                          (`_it` is country-specific, not
+  //                          year-specific) for now — if/when we add
+  //                          year-aware factors the convention would
+  //                          shift to `kwh_to_tco2_it(kwh, year)`.
+  //
+  // Both functions are pure scalar conversions — no clamps, no
+  // floors. Negative inputs produce negative outputs (mathematically
+  // correct even if physically nonsensical); the input-side
+  // `nonNegative` flag on energy inputs is the line of defence
+  // against that, not these helpers.
+  gas_m3_to_tco2: {
+    arity: 1,
+    fn: (args, pos) => toNum(args[0], pos) * 1.98e-3,
+  },
+  kwh_to_tco2_it: {
+    arity: 1,
+    fn: (args, pos) => toNum(args[0], pos) * 0.2526e-3,
+  },
 };
 
 class RuntimeError extends Error {
@@ -42,24 +78,43 @@ class RuntimeError extends Error {
 
 export interface EvalResult {
   // Final 0..100 score, after clamping the user's `score` variable.
-  // Downstream consumers (Strategy / Rating ESG aggregation) should read
-  // this — the clamp guarantees the value is in a known range.
-  score: number;
+  // `null` when the formula doesn't assign `score` at all — typical for
+  // VSME B1/B2/C1 general-information disclosures whose `report = …`
+  // line is the entire purpose of the metric. Downstream consumers
+  // (Strategy / Rating ESG aggregation, MetricEditor's score panel,
+  // Reporting CSRD's per-metric block) treat `null` as "not assessed"
+  // rather than rendering a 0-rated row. When non-null the clamp
+  // guarantees the value is in a known range.
+  score: number | null;
   // Full scope after the script finishes — useful for the editor's live
   // preview to also show intermediate variable values, not just the score.
   scope: Record<string, Value>;
 }
 
-// Conventional name for the output variable. The script must assign it
-// (somewhere — last write wins) for the formula to be valid.
+// Conventional name for the output variable. Optional: a formula
+// without `score = …` evaluates fine and produces a null score (used
+// by the VSME general-information disclosures that have nothing
+// numeric to score). A non-numeric assignment to `score` is still a
+// hard error — the user typed it on purpose, so the message points
+// them at the type mismatch instead of silently dropping it.
 const SCORE_NAME = "score";
 
 export function evaluate(
   program: Program,
   inputs: Record<string, Value>,
+  // Shared "facts" — variables published by another metric (today: the
+  // Company Profile's total_employees, revenue_eur, balance_sheet_eur,
+  // country) that this formula can reference as if they were local
+  // inputs. Merged into scope *before* the local inputs so a local
+  // input of the same name still wins, preserving the metric's right
+  // to override a fact when its assessment genuinely needs a different
+  // value. Built once per render by `getFacts(metricsById)` in the
+  // scoring config; the editor / report pass the resolved map through.
+  facts: Record<string, Value> = {},
 ): Result<EvalResult> {
-  // Copy so the script's intermediate writes don't mutate the input map.
-  const scope: Record<string, Value> = { ...inputs };
+  // Facts seed the scope first; local inputs override on the same key.
+  // Copy so the script's intermediate writes don't mutate either input map.
+  const scope: Record<string, Value> = { ...facts, ...inputs };
   try {
     runBody(program.body, scope);
   } catch (e) {
@@ -71,13 +126,10 @@ export function evaluate(
 
   const raw = scope[SCORE_NAME];
   if (raw === undefined) {
-    return {
-      ok: false,
-      error: {
-        message: `formula must assign '${SCORE_NAME}' (the 0–100 result)`,
-        pos: { line: 1, col: 1 },
-      },
-    };
+    // No `score = …` line — fine for a disclosure-only formula that
+    // exists purely to declare `report = …`. The result is well-formed
+    // (no rating) rather than an error.
+    return { ok: true, value: { score: null, scope } };
   }
   if (typeof raw !== "number" || !Number.isFinite(raw)) {
     return {
@@ -110,6 +162,10 @@ function runStatement(stmt: Statement, scope: Record<string, Value>): void {
     scope[stmt.name] = evalExpr(stmt.expr, scope);
     return;
   }
+  // `report = …` is a declaration consumed by the reporting layer: it
+  // names which variables surface as disclosure figures and has no
+  // runtime effect on the score or the scope.
+  if (stmt.kind === "Report") return;
   // IF
   const c = evalExpr(stmt.cond, scope);
   if (toBool(c, stmt.pos)) runBody(stmt.thenBranch, scope);

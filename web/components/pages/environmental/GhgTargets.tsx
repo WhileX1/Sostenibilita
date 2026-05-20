@@ -2,11 +2,11 @@
 
 import MetricEditor from "@/components/metricEditor/MetricEditor";
 
-export default function SupplyChain() {
+export default function GhgTargets() {
   return (
     <MetricEditor
-      metricId="governance/supply-chain"
-      title="Supply Chain"
+      metricId="environmental/ghg-targets"
+      title="GHG Targets"
     />
   );
 }

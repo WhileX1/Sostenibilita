@@ -112,8 +112,19 @@ Mirror of `web/components/pages/`. A file is created when a page grows enough Wi
 | File                                                       | Exposed as                          | Component                                                                          |
 | ---------------------------------------------------------- | ----------------------------------- | ---------------------------------------------------------------------------------- |
 | `components/pages/objective/strategy.ts`                   | `theme.pages.objective.strategy`    | [`Strategy.tsx`](../../components/pages/objective/Strategy.tsx)                    |
+| `components/pages/objective/ratingEsg.ts`                  | `theme.pages.objective.ratingEsg`   | [`RatingEsg.tsx`](../../components/pages/objective/RatingEsg.tsx)                  |
+| `components/pages/objective/reportingCsrd.ts`              | `theme.pages.objective.reportingCsrd` | [`ReportingCsrd.tsx`](../../components/pages/objective/ReportingCsrd.tsx)         |
+| `components/pages/metricEditor.ts`                         | `theme.pages.metricEditor`          | [`MetricEditor.tsx`](../../components/metricEditor/MetricEditor.tsx) (shared by every scored E/S/G page) |
+| `components/pages/guidedDisclosure.ts`                     | `theme.pages.guidedDisclosure`      | [`GuidedDisclosure.tsx`](../../components/guidedDisclosure/GuidedDisclosure.tsx) (shared by the VSME B1/B2/C1 pages) |
+| `components/pages/folderView.ts`                           | `theme.pages.folderView`            | [`FolderView.tsx`](../../components/pages/folder/FolderView.tsx)                   |
 
-The other 12 pages don't have a slice yet — they're still placeholders. As each gets a real form / dashboard, add a sibling file under `components/pages/<area>/`.
+### Cross-page widgets
+
+Some widgets are rendered by more than one editor shell (the document drop zone shows up in both `MetricEditor` and `GuidedDisclosure`). Their slices live at the top level rather than under `pages.*`, so a single source of truth survives even when the consumer set grows.
+
+| File                                  | Exposed as              | Component                                                                                |
+| ------------------------------------- | ----------------------- | ---------------------------------------------------------------------------------------- |
+| `components/documentDropZone.ts`      | `theme.documentDropZone` | [`DocumentDropZone.tsx`](../../components/documentDropZone/DocumentDropZone.tsx) (drag-and-drop multi-file attachments) |
 
 ## CSS escape hatch — `web/app/globals.css`
 

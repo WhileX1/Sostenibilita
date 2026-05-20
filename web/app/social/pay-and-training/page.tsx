@@ -3,6 +3,6 @@
 import { useOpenWindowOnMount } from "@/lib/windows/useOpenWindowOnMount";
 
 export default function Page() {
-  useOpenWindowOnMount("social/consumers-end-users");
+  useOpenWindowOnMount("social/pay-and-training");
   return null;
 }

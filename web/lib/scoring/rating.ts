@@ -58,21 +58,23 @@ export function normalizeToPercent(raw: number, range: VarRange): number {
 // scope. The editor uses this — it has the eval result on hand and
 // re-running compile/evaluate would be wasted work each render.
 //
-// Fallback: if `score = …` references no variables (e.g. `score = 50`
-// or no `score = …` at all), the rating is the formula's literal
-// `score` value, clamped — simple constants still produce a usable
-// number.
+// Fallback: if `score = …` references no variables (e.g. `score = 50`),
+// the rating is the formula's literal `score` value, clamped — simple
+// constants still produce a usable number.
 //
-// Returns `null` when the rating can't be computed: every score var
-// has zero weight, or the score has no value to anchor the fallback.
+// Returns `null` when the rating can't be computed: the formula has no
+// `score = …` line at all (the score argument is null — typical of
+// VSME B1/B2/C1 general-information disclosures), every score var has
+// zero weight, or there's no usable anchor for the fallback.
 export function ratingFromEval(
   scope: Record<string, Value>,
-  score: number,
+  score: number | null,
   scoreVars: ScoreVar[],
   weights: Record<string, number>,
   ranges: Record<string, VarRange>,
 ): number | null {
   if (scoreVars.length === 0) {
+    if (score === null) return null;
     return Math.max(0, Math.min(100, score));
   }
   let totalWeight = 0;
@@ -107,11 +109,19 @@ export function ratingFromEval(
 // the user's stated intent ("this topic doesn't apply") is to remove
 // it from scope entirely. `null` propagates through the aggregator's
 // numerator/denominator-skip logic and gives the right semantics.
-export function computeMetricRating(config: MetricConfig): number | null {
+//
+// `facts` carries shared business values (employees, turnover, …) the
+// formula resolves transparently. Pass {} when no facts apply or
+// haven't been computed yet — the formula then has to satisfy every
+// identifier from its local inputs alone, the pre-facts behaviour.
+export function computeMetricRating(
+  config: MetricConfig,
+  facts: Record<string, Value> = {},
+): number | null {
   if (!config.isMaterial) return null;
   const compiled = compile(config.formula);
   if (!compiled.ok) return null;
-  const evalResult = evaluate(compiled.value, config.values);
+  const evalResult = evaluate(compiled.value, config.values, facts);
   if (!evalResult.ok) return null;
   const scoreVars = extractScoreVars(compiled.value);
   return ratingFromEval(

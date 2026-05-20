@@ -3,6 +3,6 @@
 import { useOpenWindowOnMount } from "@/lib/windows/useOpenWindowOnMount";
 
 export default function Page() {
-  useOpenWindowOnMount("social/affected-communities");
+  useOpenWindowOnMount("environmental/climate-risks");
   return null;
 }

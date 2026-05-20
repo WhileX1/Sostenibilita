@@ -218,6 +218,7 @@ const RESERVED_LOWERCASE: ReadonlySet<string> = new Set([
   "or",
   "true",
   "false",
+  "report",
   "min",
   "max",
   "sqrt",

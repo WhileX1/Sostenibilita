@@ -19,12 +19,12 @@ Other commands:
 npm run build            # production build
 npm run start            # serve the build
 npm run lint             # ESLint
-npx tsx lib/formula/smoke.mts   # 52 DSL smoke tests
+npx tsx lib/formula/smoke.mts   # 72 DSL smoke tests
 ```
 
 ## What it does
 
-- **15 ESG metrics** seeded for an Italian light-manufacturing SME (~50 employees, ~1.5 M€ revenue). Each is anchored to the corresponding ESRS standard and, where relevant, to Italian regulatory references (D.Lgs. 231/2001, D.Lgs. 24/2023, D.Lgs. 81/08, Legge Golfo-Mosca, Codice Autodisciplina).
+- **17 scored ESG metrics + 3 general-information disclosures (B1/B2/C1)** seeded for an Italian light-manufacturing SME (~50 employees, ~1.5 M€ revenue). Each is anchored to the corresponding ESRS standard, to its VSME paragraph (Basic Module B3–B11 + Comprehensive Module C3–C9 for the scored ones; B1/B2/C1 for the disclosures), and, where relevant, to Italian regulatory references (D.Lgs. 231/2001, D.Lgs. 24/2023, D.Lgs. 81/08, Legge Golfo-Mosca, Codice Autodisciplina).
 - **Metric editor** with a DSL formula, weight sliders, and a judgement range for each component — the user can re-tune any indicator without touching code.
 - **Strategy** for cross-metric materiality: a 0–10 slider per indicator with live-normalised shares.
 - Aggregated **ESG rating** (overall + Environmental / Social / Governance sub-scores) and printable **CSRD reporting** as PDF.
@@ -77,10 +77,21 @@ Adding a new window is a 4-step recipe documented in [`docs/architecture/window-
 - Double-click a desktop icon → opens the window
 - Click the active taskbar button → minimize
 - **Esc** inside a window → minimize (the window stays open on the taskbar)
-- "Print / Save as PDF" button in CSRD reporting → exports the statement
+- Header of CSRD reporting: *Print / Save as PDF* (browser print), *Export JSON* (download the full assessment), *Import JSON…* (replace current data with a previously-exported file).
+
+## Reporting CSRD — header actions
+
+Three buttons in the document header expose the assessment lifecycle:
+
+- **Print / Save as PDF** — `window.print()` with a print stylesheet that hides chrome and forces full-document layout, regardless of the in-window scroll position.
+- **Export JSON** — downloads the full persisted state (metrics, weights, narratives, structured B1 tables, materiality) as `sostenibilita-YYYY-MM-DD.json`. Pretty-printed (2-space indent). Same envelope shape as the localStorage blob, so a future re-import round-trips losslessly.
+- **Import JSON…** — file picker → schema-version check → `confirm()` → state replacement via `hydrate`. A Win2K-styled floating notification (position-fixed bottom-right, doesn't reflow the report) confirms success or names the parse error.
+
+Document bytes (PDF evidence) are *not* part of the export — they live in IndexedDB, while the JSON file is the *configuration*. A real-world export-with-evidence would need a ZIP wrapper, deferred.
 
 ## Known limits
 
 - Current-year values only (no historical data, no YoY trends).
 - No sector-specific materiality presets — weights are sector-agnostic by design.
-- No editable narrative in the CSRD report: the text is generated automatically from the values.
+- No report-level narrative: per-metric narrative and `report = …` disclosure figures are editable, but the document's cross-cutting text is still auto-generated.
+- Exported JSON carries the *configuration*, not the uploaded evidence files (those live in IndexedDB and can't ride along in the JSON envelope).

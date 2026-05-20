@@ -236,23 +236,82 @@ export const metricEditor = {
     fontWeight: 700,
   } as CSSProperties,
 
+  // "Linked facts" strip — appears above the Inputs section when the
+  // current metric consumes shared values published by another metric
+  // (today: Company Profile). Visually quieter than `section` (no
+  // sunken background, no bold rule) so it reads as an annotation, not
+  // a separate data-entry zone — the user can't edit anything here, the
+  // chips just show the resolved value coming in from elsewhere.
+  linkedFactsStrip: {
+    border: `1px dashed ${BEVEL_DARK}`,
+    padding: "4px 12px 6px",
+    margin: 0,
+    background: "transparent",
+  } as CSSProperties,
+
+  linkedFactsLegend: {
+    padding: "0 6px",
+    fontSize: "11px",
+    fontWeight: 700,
+    textTransform: "uppercase",
+    letterSpacing: "0.05em",
+    color: COLORS.gray700,
+  } as CSSProperties,
+
+  linkedFactsList: {
+    display: "flex",
+    flexWrap: "wrap",
+    gap: "6px",
+    paddingTop: "2px",
+  } as CSSProperties,
+
+  // One chip = one fact. Flat tag: a sunken bevel here read as a
+  // clickable button (it isn't — the value is read-only), so the
+  // chip stays unstyled-pill, with just a subtle background tint
+  // that separates the identifier+value pair from the surrounding
+  // panel without imitating an interactive control.
+  linkedFactsChip: {
+    display: "inline-flex",
+    alignItems: "baseline",
+    gap: "6px",
+    padding: "1px 8px",
+    fontSize: "12px",
+    lineHeight: 1.6,
+  } as CSSProperties,
+
+  linkedFactsChipName: {
+    fontFamily: "Consolas, 'Courier New', monospace",
+    color: SYNTAX_INPUT,
+  } as CSSProperties,
+
+  linkedFactsChipValue: {
+    fontFamily: "Consolas, 'Courier New', monospace",
+    fontVariantNumeric: "tabular-nums",
+    fontWeight: 700,
+    color: TEXT_ON_PRIMARY,
+  } as CSSProperties,
+
   // Inputs table column layout. Held as a const so the inputs grid AND
   // the add-input row below stay in lockstep — they share the exact
-  // same template, with the add row leaving the Value cell empty and
-  // putting an "+" button in the Action cell.
+  // same template, with the add row leaving the Value and Evidence
+  // cells empty and putting a "+" button in the Action cell.
   //
-  //   Name   | Type | Label | Value | Action
-  //   ───────┼──────┼───────┼───────┼───────
-  //   1fr    | 76px | 2fr   | 110px | 32px
+  //   Name | Type | Label | Value | Evidence | Action
+  //   ─────┼──────┼───────┼───────┼───────
+  //   1fr  | 76px | 2fr   | 96px  | 32px
   //
   // Type is fixed wide enough for "boolean" + chevron. Value is fixed
   // because the visible content is typically a 4-digit number; a
   // flexible value column made the field three times wider than the
-  // text it contained. Action is 32px so the 24×22 × button has a
-  // comfortable margin even under browser zoom.
+  // text it contained. The Evidence column was retired in v6 — the
+  // DocumentDropZone now lives below the inputs table at the metric
+  // level and handles every attachment for the metric in one place.
+  // Action is 32px so the 24×22 × button has a comfortable margin
+  // even under browser zoom.
   inputsGrid: {
     display: "grid",
-    gridTemplateColumns: "minmax(110px, 1fr) 76px minmax(120px, 2fr) 110px 36px",
+    gridTemplateColumns:
+      "minmax(110px, 1fr) 76px minmax(120px, 2fr) 96px 32px",
     columnGap: "10px",
     rowGap: "4px",
     alignItems: "center",
@@ -310,6 +369,17 @@ export const metricEditor = {
     cursor: "pointer",
   } as CSSProperties,
 
+  // Asterisk marker rendered after the human label of a
+  // `required: true` input in the editor's row table. Same red
+  // tone as the GuidedDisclosure's required marker (the user
+  // sees both shells in a single session); bold + tight against
+  // the label so the cue isn't lost in the row's other content.
+  requiredMark: {
+    color: COLORS.syntaxScore,
+    fontWeight: 700,
+    marginLeft: "2px",
+  } as CSSProperties,
+
   // Per-row remove button — small (24×24-ish), all-bevel, "×" glyph.
   removeButton: {
     ...buttonBase,
@@ -335,12 +405,13 @@ export const metricEditor = {
   // Same 5-column grid as the inputs table above so the new-input
   // form's name/type/label fields line up with their existing
   // counterparts. The Value column is intentionally left empty (you
-  // assign the value after the input exists), and the Action column
-  // hosts the "+" Add button — symmetric with the "×" Remove button on
-  // the populated rows.
+  // assign the value after the input exists) and the Action column
+  // hosts the "+" Add button — symmetric with the "×" Remove button
+  // on the populated rows.
   addInputRow: {
     display: "grid",
-    gridTemplateColumns: "minmax(110px, 1fr) 76px minmax(120px, 2fr) 110px 36px",
+    gridTemplateColumns:
+      "minmax(110px, 1fr) 76px minmax(120px, 2fr) 96px 32px",
     columnGap: "10px",
     rowGap: "4px",
     alignItems: "center",
@@ -452,6 +523,11 @@ export const metricEditor = {
   syntaxInput:    { color: SYNTAX_INPUT } as CSSProperties,
   syntaxComputed: { color: SYNTAX_COMPUTED } as CSSProperties,
   syntaxScore:    { color: SYNTAX_SCORE, fontWeight: 700 } as CSSProperties,
+  // `report` keyword — green (the numeric-literal palette) and bold,
+  // mirroring `score`'s "exit point of the formula" weight but with
+  // a distinct colour so the user separates the disclosure line
+  // from the scored line at a glance.
+  syntaxReport:   { color: SYNTAX_NUMBER, fontWeight: 700 } as CSSProperties,
   syntaxUnknown:  { color: COLORS.gray500, fontStyle: "italic" } as CSSProperties,
   syntaxPunct:    { color: SYNTAX_PUNCT } as CSSProperties,
   syntaxPlain:    {} as CSSProperties,

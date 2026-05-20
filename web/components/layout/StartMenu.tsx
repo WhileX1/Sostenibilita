@@ -95,13 +95,25 @@ export function StartMenu({
   const [openArea, setOpenArea] = useState<WindowArea | null>(null);
   const ref = useRef<HTMLDivElement>(null);
 
-  // The flat list of top-level rows. Area rows for E/S/G (each with its
-  // own submenu of scored metrics), then a leaf row per Objective entry
-  // — Objective items are outputs, not metrics, so a submenu grouping
-  // would add a click without grouping anything meaningful. The order
-  // here drives both visual order and keyboard cycle order.
+  // The flat list of top-level rows. Objective leaf rows on top, then the
+  // four area rows at the bottom — each area row's submenu is anchored
+  // to the start menu's bottom edge and grows upward, so putting the
+  // folder rows nearest that edge keeps the submenu visually adjacent to
+  // its trigger row instead of floating away from a row near the top.
+  // Objective items are outputs, not metrics, so they stay as flat leaves
+  // — a submenu grouping would add a click without grouping anything
+  // meaningful. The order here drives both visual order and keyboard
+  // cycle order. General sits *below* Governance because it ships only
+  // three items (B1/B2/C1): with the submenu anchored at the bottom of
+  // the start menu, fewer items mean the submenu's top edge is closer
+  // to the area row, keeping the visual association tight. The longer
+  // E/S/G submenus get the higher slots where they have headroom to
+  // expand upward.
   const rows = useMemo<StartMenuRow[]>(
     () => [
+      ...pagesByArea("Objective").map(
+        (def): StartMenuRow => ({ kind: "leaf", def }),
+      ),
       {
         kind: "area",
         area: "Environmental",
@@ -109,9 +121,7 @@ export function StartMenu({
       },
       { kind: "area", area: "Social", items: pagesByArea("Social") },
       { kind: "area", area: "Governance", items: pagesByArea("Governance") },
-      ...pagesByArea("Objective").map(
-        (def): StartMenuRow => ({ kind: "leaf", def }),
-      ),
+      { kind: "area", area: "General", items: pagesByArea("General") },
     ],
     [],
   );

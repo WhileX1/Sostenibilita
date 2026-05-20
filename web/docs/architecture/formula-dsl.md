@@ -9,12 +9,14 @@ The formula DSL is a small expression language for ESG scoring. The user writes 
 | Types            | `Value`, `Token`, `Statement`, `Expr`, `Position`, `Result<T>`, `FormulaError`.                   | [`types.ts`](../../lib/formula/types.ts)                            |
 | Tokenizer        | `tokenize(src)` — produces a `Token[]` (skips inline whitespace, collapses runs of newlines).     | [`tokenize.ts`](../../lib/formula/tokenize.ts)                      |
 | Parser           | `parse(tokens)` — recursive descent + precedence climbing. Throws internally, returns `Result`.   | [`parse.ts`](../../lib/formula/parse.ts)                            |
-| Evaluator        | `evaluate(program, inputs)` — walks the AST, returns the final `score` (clamped to 0..100).     | [`evaluate.ts`](../../lib/formula/evaluate.ts)                      |
+| Evaluator        | `evaluate(program, inputs, facts?)` — walks the AST, returns the final `score` (clamped to 0..100, or `null` when the formula doesn't assign it). `facts` carries shared business values (Company Profile's total_employees, revenue_eur, …) that flow into scope before the local inputs. | [`evaluate.ts`](../../lib/formula/evaluate.ts)                      |
 | Highlight tokenizer | `highlight(src, inputs, computed)` — a *parallel* tokenizer that emits a `Segment[]` covering every character (whitespace included), used by the editor's coloured overlay. Separate from the parser tokenizer because the overlay needs whitespace tokens for character-by-character alignment. | [`highlight.ts`](../../lib/formula/highlight.ts)                    |
 | Autocomplete    | `getIdentifierAt(src, caret)` — the prefix being typed at the caret, for the suggestions popover. | [`suggest.ts`](../../lib/formula/suggest.ts)                        |
 | Score-vars      | `extractScoreVars(program)` — walks the AST, finds the last `score = …`, returns `[{ name, sign }]` for the editor's slider section. Falls back to "all positive" when the RHS isn't a clean ± chain. | [`scoreVars.ts`](../../lib/formula/scoreVars.ts)                    |
-| Public API      | `compile(src)`, `run(src, inputs)`, `evaluate(ast, inputs)`, `extractScoreVars`, `BUILTIN_FUNCTIONS`, `KEYWORDS`, `RESERVED_NAMES`. | [`index.ts`](../../lib/formula/index.ts)                            |
-| Smoke tests     | 47 regression cases runnable with `npx tsx lib/formula/smoke.mts`.                                | [`smoke.mts`](../../lib/formula/smoke.mts)                          |
+| Report-vars     | `extractReportVars(program)` — walks the AST, finds the last `report = …`, returns the `string[]` of disclosure-figure names. Same three-tier text fallback as score-vars, minus the sign analysis. | [`reportVars.ts`](../../lib/formula/reportVars.ts)                  |
+| Slicer          | `sliceFormula(program, sinkVars, keepReport)` — backward static slice of the formula down to the statements that feed `sinkVars`, re-rendered as text by a precedence-aware AST printer. Reporting CSRD slices once for `score` and once for the `report = …` figures. | [`slice.ts`](../../lib/formula/slice.ts)                            |
+| Public API      | `compile(src)`, `run(src, inputs, facts?)`, `evaluate(ast, inputs, facts?)`, `extractScoreVars`, `extractReportVars`, `sliceFormula`, `BUILTIN_FUNCTIONS`, `KEYWORDS`, `RESERVED_NAMES`. | [`index.ts`](../../lib/formula/index.ts)                            |
+| Smoke tests     | 72 regression cases runnable with `npx tsx lib/formula/smoke.mts`.                                | [`smoke.mts`](../../lib/formula/smoke.mts)                          |
 
 ## Language reference
 
@@ -28,6 +30,7 @@ The script is a sequence of statements separated by newlines:
 
 - **Assignment** — `name = expression`. Binds an identifier in the current scope. Identifiers are `[a-zA-Z_][a-zA-Z0-9_]*` and case-sensitive (`x` ≠ `X`); they can't shadow keywords or built-in function names.
 - **IF block** — `IF cond` … `END`, with optional `ELSE`. Body runs when `cond` is true. Nests freely.
+- **`report` declaration** — `report = a, b, c`, a comma-separated list of bare identifiers. Declarative only: it produces no value and the evaluator skips it. It names the variables the metric surfaces as *disclosure figures* in the CSRD report, kept separate from the score (no weight, no range). Like `score`, `report` is a reserved name matched case-sensitively, can sit inside an `IF`, and the last `report = …` reached wins. The reporting layer reads the list via `extractReportVars` (see [`reportVars.ts`](../../lib/formula/reportVars.ts)).
 
 ```
 quota = renewable / total * 100
@@ -84,15 +87,31 @@ Variadic (`min`, `max`) or fixed-arity. All take numbers (boolean coerces to 0/1
 | `floor`  | 1          | Round down to nearest integer. |
 | `ceil`   | 1          | Round up. |
 | `round`  | 1          | Round to nearest integer (banker's rounding follows JS `Math.round`). |
+| `gas_m3_to_tco2` | 1 | Natural-gas combustion to tCO₂eq. Factor `1.98 kg CO₂/m³` from the ISPRA 2023 inventory for industrial natural gas. Multiplied by `1e-3` so the result is in tonnes, ready to slot into a Scope 1 figure. |
+| `kwh_to_tco2_it` | 1 | Italian-grid electricity to tCO₂eq, location-based per VSME §30(b). Factor `0.2526 kg CO₂eq/kWh` from ISPRA's 2022 national average (Rapporto 363/2024). Italian grid decarbonisation will move this number; the function name is country-specific (`_it`) so future country variants (`kwh_to_tco2_de`, `kwh_to_tco2_eu`) can sit next to it. |
 
 `clamp` is *not* a built-in — `score` is automatically clamped to 0..100 by the evaluator after the script finishes, so the common case doesn't need it. For mid-formula clamping the user writes an `IF` block.
 
-### The `score` convention
-
-The script must assign a variable named `score`. The evaluator clamps that value to `[0, 100]` and returns it. If the script doesn't assign `score`, evaluation fails with `formula must assign 'score' (the 0–100 result)`. If `score` ends up as anything other than a finite number, evaluation fails with `'score' must be a number, got <type>`. This is the only "magic name" in the language.
+The two emission-factor helpers are convenience for SME users that want to populate Scope 1 / Scope 2 directly from raw utility readings (gas-meter m³, electricity-bill kWh) rather than running the calculation off-tool. Typical usage in CO₂ Emissions:
 
 ```
-score = renewable_share + reduction + iso_50001 - energy_intensity
+scope1 = gas_m3_to_tco2(gas_m3)
+scope2 = kwh_to_tco2_it(electricity_kwh)
+score = - scope1 - scope2
+```
+
+Negative inputs propagate (mathematically correct even though physically nonsensical); the input-side `nonNegative: true` flag on energy inputs is the line of defence against that, not these helpers.
+
+### The `score` convention
+
+The script *may* assign a variable named `score`. When it does, the evaluator clamps that value to `[0, 100]` and returns it. When it doesn't, evaluation succeeds with `score: null` instead of erroring — VSME B1/B2/C1 general-information disclosures declare a `report = …` line and nothing else, and forcing a stub like `score = 0` would just produce a fake rating that downstream consumers have to special-case anyway. If `score` *is* assigned but ends up as anything other than a finite number, evaluation fails with `'score' must be a number, got <type>` — that's an explicit user mistake, not an honest omission. `score` is the only "magic name" in the language.
+
+### Shared facts
+
+`evaluate(program, inputs, facts)` takes a third optional map of *facts* — values published by another metric (today: B1 Company Profile's `total_employees`, `revenue_eur`, `balance_sheet_eur`, `country`) that this formula can reference as if they were local inputs. Merged into scope **before** `inputs`, so a local input of the same name still wins (the metric's right to override a fact for an edge-case assessment). Built once per render by `getFacts(metricsById)` in [`scoring/config.ts`](../../lib/scoring/config.ts) — the editor, the report, and the rating aggregator all thread the result through to keep the displayed numbers consistent.
+
+```
+score = renewable_share + reduction - energy_intensity
 ```
 
 Two readings of the same line:
@@ -145,7 +164,7 @@ primary        → NUMBER | STRING | "TRUE" | "FALSE" | IDENT | call | "(" expr 
 call           → IDENT "(" (expr ("," expr)*)? ")"
 ```
 
-Statements: `Assign := IDENT "=" expr NL`, `If := "IF" expr NL stmt* ("ELSE" NL stmt*)? "END"`. Errors are thrown as a `ParseError` (internal) caught at the top level and returned as a `Result`.
+Statements: `Assign := IDENT "=" expr NL`, `If := "IF" expr NL stmt* ("ELSE" NL stmt*)? "END"`, `Report := "report" "=" IDENT ("," IDENT)* NL`. `Report` is dispatched from `parseStatement` when the leading identifier is the literal `report` followed by `=`; otherwise the same identifier falls through to `Assign`. Errors are thrown as a `ParseError` (internal) caught at the top level and returned as a `Result`.
 
 The parser shares an `expectStatementEnd(ctx, context)` helper between assignment and IF/ELSE so the "unexpected token after …" vocabulary stays consistent across statement contexts.
 

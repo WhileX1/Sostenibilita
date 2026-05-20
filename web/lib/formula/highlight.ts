@@ -30,6 +30,9 @@ export type SegmentKind =
   // computed variables so the user can see at a glance where the
   // formula's exit point is.
   | "score"
+  // The `report` statement keyword. Shares the operator/keyword
+  // colour but is bolded like `score` — the other formula exit point.
+  | "report"
   // Identifier that is neither input nor computed — a typo, or a
   // forward reference. Colored neutrally so the live evaluator's
   // "undefined variable" error is the authoritative signal, not the
@@ -64,6 +67,10 @@ const BUILTINS: ReadonlySet<string> = new Set([
   "floor",
   "ceil",
   "round",
+  // VSME §30 emission-factor helpers — see evaluate.ts for the
+  // factor values and their ISPRA sources.
+  "gas_m3_to_tco2",
+  "kwh_to_tco2_it",
 ]);
 
 const SINGLE_OPERATOR_CHARS: ReadonlySet<string> = new Set([
@@ -104,7 +111,11 @@ export function collectAssignmentTargets(src: string): Set<string> {
       if (
         !KEYWORDS.has(lower) &&
         !LITERALS.has(lower) &&
-        !BUILTINS.has(lower)
+        !BUILTINS.has(lower) &&
+        // `report` is a statement keyword (`report = a, b`), not a
+        // computed variable — exclude it so it never colours as one
+        // or shows up as an autocomplete candidate.
+        name !== "report"
       ) {
         out.add(name);
       }
@@ -178,6 +189,10 @@ export function highlight(
       // shouldn't allow but defensive anyway) the conventional output
       // colour stays consistent.
       else if (text === "score") kind = "score";
+      // `report` is a statement keyword — keyword colour, bolded like
+      // `score` since it's the other formula exit point. Case-sensitive
+      // like `score` so a variable named `Report` isn't mistaken for it.
+      else if (text === "report") kind = "report";
       else if (inputNames.has(text)) kind = "input";
       else if (computedNames.has(text)) kind = "computed";
       else kind = "unknown";

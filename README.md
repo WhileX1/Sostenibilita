@@ -8,7 +8,7 @@ Progetto scolastico — autovalutazione ESG per PMI italiane in stile **Windows 
 
 🌐 **Demo live**: [sostenibilita.vercel.app](https://sostenibilita.vercel.app)
 
-L'utente compila 15 indicatori ESRS (E1–E5, S1–S4, G1), modifica le formule con un piccolo DSL custom, ottiene un rating ESG 0–100 e stampa la dichiarazione di sostenibilità in formato CSRD.
+L'utente compila 17 indicatori ESRS (E1–E5, S1, G1) — gli stessi che la VSME chiede in Basic Module (B3–B11) + Comprehensive Module (C3–C9) — modifica le formule con un piccolo DSL custom, ottiene un rating ESG 0–100 e stampa o esporta la dichiarazione di sostenibilità in formato CSRD. Le 3 *general-information disclosures* VSME (B1 anagrafica + siti + certificazioni, B2 politiche, C1 business strategy) vivono in un editor parallelo guidato.
 
 > Non sostituisce una dichiarazione CSRD ufficiale ai sensi della Direttiva (UE) 2022/2464.
 
@@ -16,12 +16,14 @@ L'utente compila 15 indicatori ESRS (E1–E5, S1–S4, G1), modifica le formule 
 
 ## Cosa c'è dentro
 
-- **15 metriche ESG** seedate per una PMI italiana di manifattura leggera (~50 dipendenti, ~1,5 M€), ognuna ancorata al corrispondente standard ESRS e, dove rilevante, al diritto italiano (D.Lgs. 231/2001, D.Lgs. 24/2023, D.Lgs. 81/08, Legge Golfo-Mosca, Codice Autodisciplina).
-- **Editor di metrica** con formula in DSL, slider di peso e range di giudizio per ogni componente.
+- **17 metriche ESG scorate + 3 disclosure generali** seedate per una PMI italiana di manifattura leggera (~50 dipendenti, ~1,5 M€), ognuna ancorata al corrispondente standard ESRS, alla disclosure VSME corrispondente, e dove rilevante al diritto italiano (D.Lgs. 231/2001, D.Lgs. 24/2023, D.Lgs. 81/08, Legge Golfo-Mosca, Codice Autodisciplina).
+- **Editor di metrica** con formula in DSL, slider di peso e range di giudizio per ogni componente. Campi marcabili come `required` (asterisco rosso) o `nonNegative` (clamp automatico a 0 nello slice).
+- **Editor guidato** per le tre disclosure generali B1/B2/C1: sezioni form + narrative + tabelle strutturate (siti+geolocation, subsidiaries, certificazioni) — niente formula, niente materiality switch.
+- **Tabella VSME §29** (Electricity × Fuels × Renewable / Non-renewable in MWh) renderizzata nel Reporting CSRD per la metrica Energy Consumption.
 - **Strategy** per la materialità cross-metrica: uno slider 0–10 per indicatore, con quote normalizzate live.
-- **Rating ESG** aggregato (overall + sotto-score Environmental / Social / Governance) e **Reporting CSRD** stampabile in PDF.
-- **Materiality switch** per metrica: chi non valuta un'area deve dichiararne il motivo.
-- **Shell Win2K**: desktop con icone, taskbar, Start menu, finestre, persistenza in `localStorage`.
+- **Rating ESG** aggregato (overall + sotto-score Environmental / Social / Governance) e **Reporting CSRD** stampabile in PDF, esportabile in JSON, e re-importabile.
+- **Materiality switch** per le metriche topical scorate: chi non valuta un'area deve dichiararne il motivo.
+- **Shell Win2K**: desktop con icone, taskbar, Start menu, finestre, notifiche stile Win2K, persistenza in `localStorage` + IndexedDB per i documenti.
 
 ## I pezzi tecnici interessanti
 
@@ -29,7 +31,7 @@ Le tre cose costruite da zero che probabilmente meritano un'occhiata:
 
 ### 1. DSL della formula — parser/evaluator scritti a mano
 
-Tokenizer → parser a discesa ricorsiva con precedence climbing → evaluator tree-walking. Niente `eval()`, niente librerie: 7 livelli di precedenza, 7 funzioni built-in, IF/ELSE, regola "calcolatrice" sul percento (`100 + 10%` = `110`, non `100.1`), errori con riga/colonna che la UI mostra inline. 52 smoke test coprono casi happy + errori. L'estrattore delle componenti dello score ha un fallback a tre livelli (compile completo → parse della sola riga `score = …` → regex) per non far sparire gli slider mentre l'utente sta ancora digitando.
+Tokenizer → parser a discesa ricorsiva con precedence climbing → evaluator tree-walking. Niente `eval()`, niente librerie: 7 livelli di precedenza, 9 funzioni built-in (7 matematiche + 2 fattori di emissione VSME §30 — `gas_m3_to_tco2` e `kwh_to_tco2_it` con fattori ISPRA), IF/ELSE, regola "calcolatrice" sul percento (`100 + 10%` = `110`, non `100.1`), errori con riga/colonna che la UI mostra inline. 72 smoke test coprono casi happy + errori. La riga `score = …` è opzionale — i disclosure B1/B2/C1 hanno una formula con solo `report = …` (nessun rating prodotto). L'estrattore delle componenti dello score ha un fallback a tre livelli (compile completo → parse della sola riga `score = …` → regex) per non far sparire gli slider mentre l'utente sta ancora digitando.
 
 → [`web/lib/formula/`](./web/lib/formula/) · [docs](./web/docs/architecture/formula-dsl.md)
 
@@ -39,7 +41,7 @@ Componenti (definite dal DSL) → materialità (cross-metrica, slider 0–10) �
 
 → [`web/lib/scoring/`](./web/lib/scoring/) · [docs](./web/docs/architecture/scoring.md)
 
-![Strategy — slider di materialità per le 15 metriche con quote normalizzate live](./screenshots/ESG_materiality_weights.png)
+![Strategy — slider di materialità per le 17 metriche scorate con quote normalizzate live](./screenshots/ESG_materiality_weights.png)
 
 ### 3. Shell Win2K a finestra singola
 

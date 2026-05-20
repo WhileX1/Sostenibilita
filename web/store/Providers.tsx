@@ -4,6 +4,7 @@ import { createContext, useContext, useEffect, useState } from "react";
 import { Provider } from "react-redux";
 import { store } from "./store";
 import { hydrate, loadPersisted } from "./persist/persist";
+import { gcAttachments } from "./persist/attachments";
 
 // Whether the post-mount HYDRATE effect has run. Components that would
 // otherwise paint at default state on first render then snap to the
@@ -39,6 +40,21 @@ export function Providers({ children }: { children: React.ReactNode }) {
     // React systems" — exactly what HYDRATE is.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setHydrated(true);
+
+    // Sweep orphaned attachment blobs out of IndexedDB — files left
+    // behind by removed documents or metric resets (the reducers are
+    // synchronous and can't touch IndexedDB). Done once, after
+    // hydration, against the now-current set of FileRefs in every
+    // metric's `documents` list (the only attachment surface since
+    // v6). Fire-and-forget: GC is housekeeping, not correctness-
+    // critical.
+    const referenced: string[] = [];
+    for (const cfg of Object.values(store.getState().metrics.byId)) {
+      for (const doc of cfg.documents ?? []) {
+        referenced.push(doc.id);
+      }
+    }
+    void gcAttachments(referenced);
   }, []);
 
   return (

@@ -7,7 +7,15 @@ import { resetWeights, setWeight } from "@/store/slices/esgSlice";
 import { MAX_WEIGHT, SCORED_METRICS } from "@/lib/scoring/config";
 import { AREAS, type WindowArea } from "@/lib/windows/registry";
 
-const SCORED_AREAS: WindowArea[] = AREAS.filter((a) => a !== "Objective");
+// Areas whose metrics feed the materiality-weighted overall rating. The
+// Objective windows are system outputs (Rating ESG / Reporting CSRD /
+// Strategy itself) and the General area carries VSME B1/B2/C1
+// disclosures that capture identification data rather than performance,
+// so both are excluded — the page would otherwise render empty
+// fieldsets for them.
+const SCORED_AREAS: WindowArea[] = AREAS.filter(
+  (a) => a !== "Objective" && a !== "General",
+);
 
 export default function Strategy() {
   const { theme } = useTheme();

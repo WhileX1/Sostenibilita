@@ -2,11 +2,11 @@
 
 import MetricEditor from "@/components/metricEditor/MetricEditor";
 
-export default function ValueChainWorkers() {
+export default function ClimateRisks() {
   return (
     <MetricEditor
-      metricId="social/value-chain-workers"
-      title="Value Chain Workers"
+      metricId="environmental/climate-risks"
+      title="Climate Risks"
     />
   );
 }

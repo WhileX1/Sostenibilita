@@ -5,7 +5,6 @@ import {
   BEVEL_LIGHT,
   BEVEL_SHADOW,
   FONT_SANS,
-  SURFACE_PRIMARY,
   SURFACE_WINDOW,
   SYNTAX_SCORE,
   TEXT_ON_PRIMARY,
@@ -160,9 +159,16 @@ export const ratingEsg = {
 
   // Columns:
   //   Metric name | inline rating bar | numeric rating | share %
+  //
+  // The rating column is sized for the worst-case width — "100 / 100"
+  // in Consolas tabular-nums at 13px lands around 70 px. A tighter
+  // value (64 px) forced the perfect-score rows to wrap onto two
+  // lines because the slash + spaces nudged the text past the limit;
+  // 72 px keeps every value on a single line without a perceptible
+  // hit on the bar column (which is the elastic `2fr`).
   row: {
     display: "grid",
-    gridTemplateColumns: "minmax(140px, 1fr) 2fr 64px 56px",
+    gridTemplateColumns: "minmax(140px, 1fr) 2fr 72px 56px",
     alignItems: "center",
     gap: "12px",
     padding: "3px 0",
@@ -194,6 +200,11 @@ export const ratingEsg = {
     fontVariantNumeric: "tabular-nums",
     textAlign: "right",
     fontWeight: 700,
+    // Belt-and-braces against single-line wrapping on the worst-case
+    // "100 / 100" value: the column above is wide enough, and this
+    // forbids the layout engine from breaking the string even if a
+    // future column-width tweak narrows the cell.
+    whiteSpace: "nowrap",
   } as CSSProperties,
 
   ratingEmpty: {
@@ -241,29 +252,27 @@ export const ratingEsg = {
     cursor: "pointer",
     background: "none",
     border: "none",
-    padding: 0,
+    paddingTop: 0,
+    paddingRight: 0,
+    paddingBottom: 0,
+    paddingLeft: 0,
     font: "inherit",
     fontStyle: "italic",
+    outline: "none",
   } as CSSProperties,
 
-  // Reserved for future iterations — Win2K all-bevel button matching
-  // Strategy's reset button. Not used in the v1 render but kept here
-  // as the canonical button shape for any later action.
-  primaryButton: {
-    appearance: "none",
-    background: SURFACE_PRIMARY,
-    color: TEXT_ON_PRIMARY,
-    fontFamily: "inherit",
-    fontSize: "13px",
-    paddingTop: "4px",
-    paddingRight: "12px",
-    paddingBottom: "4px",
-    paddingLeft: "12px",
-    cursor: "pointer",
-    border: "none",
-    outline: "none",
-    boxShadow: `inset 1px 1px 0 ${BEVEL_LIGHT}, inset 2px 2px 0 ${BEVEL_HILITE}, inset -1px -1px 0 ${BEVEL_DARK}, inset -2px -2px 0 ${BEVEL_SHADOW}`,
-    flexShrink: 0,
-    userSelect: "none",
+  // Hover shifts the link to the `score`-red used elsewhere in the
+  // report for actionable link text (validated AAA on beige), so
+  // the only navigational link in the rating window reacts to the
+  // pointer the same way the Reporting CSRD's evidence links do.
+  footerLinkHover: {
+    color: COLORS.syntaxScore,
+  } as CSSProperties,
+
+  // Dotted focus ring outside the text — matches the link-focus
+  // pattern used in the evidence cells of the report.
+  footerLinkFocus: {
+    outline: `1px dotted ${TEXT_ON_PRIMARY}`,
+    outlineOffset: "1px",
   } as CSSProperties,
 } as const;

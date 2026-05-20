@@ -22,6 +22,8 @@ export { highlight, collectAssignmentTargets } from "./highlight";
 export type { Segment, SegmentKind } from "./highlight";
 export { extractScoreVars, extractScoreVarsFromText } from "./scoreVars";
 export type { ScoreVar } from "./scoreVars";
+export { extractReportVars, extractReportVarsFromText } from "./reportVars";
+export { sliceFormula } from "./slice";
 
 // Compile a script source to an AST. The editor calls this on every keystroke
 // (cheap — the input fits in a textarea, the parser is non-allocating beyond
@@ -39,10 +41,11 @@ export function compile(src: string): Result<Program> {
 export function run(
   src: string,
   inputs: Record<string, Value>,
+  facts: Record<string, Value> = {},
 ): Result<EvalResult> {
   const compiled = compile(src);
   if (!compiled.ok) return compiled;
-  return evaluate(compiled.value, inputs);
+  return evaluate(compiled.value, inputs, facts);
 }
 
 export { evaluate };
@@ -59,6 +62,12 @@ export const BUILTIN_FUNCTIONS: readonly string[] = [
   "floor",
   "ceil",
   "round",
+  // VSME §30 emission-factor helpers. The factor values + ISPRA
+  // sources live in `evaluate.ts`; this list just feeds the
+  // autocomplete and the `RESERVED_NAMES` derivation, so a user
+  // can't accidentally shadow `gas_m3_to_tco2` with an input.
+  "gas_m3_to_tco2",
+  "kwh_to_tco2_it",
 ];
 
 export const KEYWORDS: readonly string[] = [
@@ -69,6 +78,12 @@ export const KEYWORDS: readonly string[] = [
   "OR",
   "TRUE",
   "FALSE",
+  // `report` introduces a disclosure-figures list (`report = a, b`).
+  // Lowercase by convention, like `score` — the parser matches it
+  // case-sensitively. Listed here so it's offered by autocomplete and
+  // picked up by `RESERVED_NAMES` (a metric input can't be named
+  // `report` without colliding with the statement keyword).
+  "report",
 ];
 
 // Names the user is not allowed to give to inputs (because they'd shadow a

@@ -67,11 +67,42 @@ function skipNewlines(ctx: Ctx): void {
 function parseStatement(ctx: Ctx): Statement {
   const t = peek(ctx);
   if (t.kind === "IF") return parseIf(ctx);
-  if (t.kind === "IDENT") return parseAssign(ctx);
+  if (t.kind === "IDENT") {
+    // `report = a, b, c` declares the metric's disclosure figures — a
+    // comma-separated identifier list, not a value expression. It's
+    // recognised here (rather than as a tokenizer keyword) the same
+    // case-sensitive way `score` is special-cased downstream: only the
+    // literal lowercase `report` immediately followed by `=` triggers
+    // it, so a normal `reporting = …` assignment is unaffected.
+    if (t.text === "report" && peek(ctx, 1).kind === "EQ") {
+      return parseReport(ctx);
+    }
+    return parseAssign(ctx);
+  }
   throw new ParseError(
     `expected an assignment or IF, got ${t.kind}`,
     t.pos,
   );
+}
+
+// `report = ident, ident, …`. Each item must be a bare identifier: the
+// report list names variables to disclose, it doesn't compute them.
+// Anything that needs math goes into an intermediate assignment first,
+// the same convention `score = …` follows.
+function parseReport(ctx: Ctx): Statement {
+  const kw = consume(ctx); // the `report` identifier
+  expect(ctx, "EQ", "expected '=' after 'report'");
+  const names: string[] = [
+    expect(ctx, "IDENT", "expected a variable name in the report list").text,
+  ];
+  while (peek(ctx).kind === "COMMA") {
+    consume(ctx);
+    names.push(
+      expect(ctx, "IDENT", "expected a variable name after ','").text,
+    );
+  }
+  expectStatementEnd(ctx, "report list");
+  return { kind: "Report", names, pos: kw.pos };
 }
 
 function parseAssign(ctx: Ctx): Statement {

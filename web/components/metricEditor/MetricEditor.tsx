@@ -17,6 +17,7 @@ import {
   setFormula,
   setInputValue,
   setMaterial,
+  setNarrative,
   setNotMaterialReason,
   setVarRange,
   setVarWeight,
@@ -24,6 +25,7 @@ import {
   type InputType,
   type VarRange,
 } from "@/store/slices/metricsSlice";
+import DocumentDropZone from "@/components/documentDropZone/DocumentDropZone";
 import { getWindow } from "@/lib/windows/registry";
 import {
   BUILTIN_FUNCTIONS,
@@ -32,6 +34,7 @@ import {
   collectAssignmentTargets,
   compile,
   evaluate,
+  extractReportVarsFromText,
   extractScoreVarsFromText,
   getIdentifierAt,
   highlight,
@@ -41,7 +44,7 @@ import {
   type SegmentKind,
   type Value,
 } from "@/lib/formula";
-import { MAX_WEIGHT } from "@/lib/scoring/config";
+import { MAX_WEIGHT, getFacts } from "@/lib/scoring/config";
 import {
   DEFAULT_RANGE,
   DEFAULT_VAR_WEIGHT,
@@ -87,6 +90,15 @@ export default function MetricEditor({
   const styles = theme.pages.metricEditor;
   const dispatch = useAppDispatch();
   const config = useAppSelector((s) => s.metrics.byId[metricId]);
+  const metricsById = useAppSelector((s) => s.metrics.byId);
+
+  // Shared facts published by fact-source metrics (today: Company
+  // Profile's total_employees, revenue_eur, balance_sheet_eur, country).
+  // Recomputed on every metricsById change so editing a fact on
+  // Company Profile updates the consumer's live evaluation without an
+  // extra dispatch. The map is small (~4 entries) so the eager
+  // recomputation is cheap.
+  const facts = useMemo(() => getFacts(metricsById), [metricsById]);
 
   // Compile the formula once per source change. The AST is then re-evaluated
   // against the input values whenever they change without re-parsing — the
@@ -95,8 +107,34 @@ export default function MetricEditor({
   const compiled = useMemo(() => compile(config.formula), [config.formula]);
   const evalResult = useMemo(() => {
     if (!compiled.ok) return null;
-    return evaluate(compiled.value, config.values);
-  }, [compiled, config.values]);
+    return evaluate(compiled.value, config.values, facts);
+  }, [compiled, config.values, facts]);
+
+  // Fact identifiers this metric *consumes*: names that the formula
+  // references as identifiers, that aren't local inputs of this
+  // metric, and that some fact source has published. Used to render
+  // a "Linked facts" chip strip above the input table so the user
+  // sees at a glance which values are coming from elsewhere.
+  //
+  // The word-boundary regex is precise enough for the DSL — formulas
+  // contain identifiers, numbers, operators, and parentheses; there
+  // are no string literals or comments where a fact name could appear
+  // by coincidence. The fact source itself (Company Profile, which
+  // has the same names as local inputs) drops out via the `localInputNames`
+  // filter and never shows its own facts back to itself.
+  const localInputNames = useMemo(
+    () => new Set(config.inputs.map((i) => i.name)),
+    [config.inputs],
+  );
+  const consumedFacts = useMemo(() => {
+    if (!config.formula) return [];
+    return Object.entries(facts)
+      .filter(([name]) => !localInputNames.has(name))
+      .filter(([name]) =>
+        new RegExp(`\\b${name}\\b`).test(config.formula),
+      )
+      .map(([name, value]) => ({ name, value }));
+  }, [facts, localInputNames, config.formula]);
 
   // Every variable in the formula's scope at the end of evaluation —
   // both the user's inputs (their current values) and the script's own
@@ -136,6 +174,16 @@ export default function MetricEditor({
     [config.formula],
   );
 
+  // Identifiers listed in the user's `report = …` line — the metric's
+  // disclosure figures, surfaced in the CSRD report independently of
+  // the score. Same text-based three-tier extraction as `scoreVars`
+  // so the editor's report preview stays populated while the formula
+  // is mid-edit. Empty when the user hasn't written `report = …`.
+  const reportVars = useMemo<string[]>(
+    () => extractReportVarsFromText(config.formula),
+    [config.formula],
+  );
+
   const inputNameSet = useMemo(
     () => new Set(config.inputs.map((i) => i.name)),
     [config.inputs],
@@ -161,6 +209,14 @@ export default function MetricEditor({
     : evalResult && !evalResult.ok
       ? evalResult.error
       : null;
+
+  // A formula that evaluates cleanly but never assigns `score` is a
+  // valid disclosure-only setup (VSME B1/B2/C1 use this — they declare
+  // `report = …` and nothing else). Skip the score panel entirely in
+  // that case; rendering "waiting for data" next to a Score label would
+  // misleadingly suggest the metric is incomplete.
+  const hasScore =
+    evalResult !== null && evalResult.ok && evalResult.value.score !== null;
 
   const esrs = getWindow(metricId)?.esrs;
 
@@ -188,6 +244,10 @@ export default function MetricEditor({
         }
       />
 
+      {config.isMaterial && consumedFacts.length > 0 && (
+        <LinkedFactsStrip facts={consumedFacts} styles={styles} />
+      )}
+
       {config.isMaterial && (
         <>
           <fieldset style={styles.section}>
@@ -211,9 +271,9 @@ export default function MetricEditor({
                       setInputValue({ metricId, name: input.name, value }),
                     )
                   }
-                  onRemove={() =>
-                    dispatch(removeInput({ metricId, name: input.name }))
-                  }
+                  onRemove={() => {
+                    dispatch(removeInput({ metricId, name: input.name }));
+                  }}
                 />
               ))}
             </div>
@@ -228,7 +288,17 @@ export default function MetricEditor({
           <FormulaSection
             styles={styles}
             formula={config.formula}
-            inputNames={config.inputs.map((i) => i.name)}
+            // Local inputs AND shared facts both feed the formula's
+            // identifier resolution, so the highlighter colours them
+            // identically (azure, the "input" kind) and the
+            // autocomplete popover offers them side-by-side. Without
+            // the fact names here, references like `total_employees`
+            // would show up as "unknown" identifiers even though the
+            // evaluator resolves them cleanly.
+            inputNames={[
+              ...config.inputs.map((i) => i.name),
+              ...Object.keys(facts),
+            ]}
             onChange={(formula) =>
               dispatch(setFormula({ metricId, formula }))
             }
@@ -266,22 +336,42 @@ export default function MetricEditor({
               }
             />
           )}
+
+          <ReportSection
+            styles={styles}
+            reportVars={reportVars}
+            evalScope={
+              evalResult && evalResult.ok ? evalResult.value.scope : null
+            }
+            inputNameSet={inputNameSet}
+            narrative={config.narrative ?? ""}
+            onChangeNarrative={(narrative) =>
+              dispatch(setNarrative({ metricId, narrative }))
+            }
+          />
+
+          <DocumentDropZone
+            metricId={metricId}
+            documents={config.documents ?? []}
+          />
         </>
       )}
 
       <div style={styles.scorePanel}>
-        <div style={styles.scoreInline}>
-          <span style={styles.scoreLabel}>Score</span>
-          {!config.isMaterial ? (
-            <span style={styles.scoreError}>not assessed</span>
-          ) : !formulaError && rating !== null ? (
-            <span style={styles.scoreValue}>{Math.round(rating)} / 100</span>
-          ) : (
-            <span style={styles.scoreError}>
-              {formulaError ? "—" : "waiting for data"}
-            </span>
-          )}
-        </div>
+        {(!config.isMaterial || formulaError || hasScore) && (
+          <div style={styles.scoreInline}>
+            <span style={styles.scoreLabel}>Score</span>
+            {!config.isMaterial ? (
+              <span style={styles.scoreError}>not assessed</span>
+            ) : !formulaError && rating !== null ? (
+              <span style={styles.scoreValue}>{Math.round(rating)} / 100</span>
+            ) : (
+              <span style={styles.scoreError}>
+                {formulaError ? "—" : "waiting for data"}
+              </span>
+            )}
+          </div>
+        )}
         <ResetButton
           styles={styles}
           onReset={() => dispatch(resetMetric({ metricId }))}
@@ -289,6 +379,49 @@ export default function MetricEditor({
       </div>
     </div>
   );
+}
+
+// Read-only chip strip listing the *facts* — shared business values
+// published elsewhere (Company Profile, today) that this metric reads
+// transparently via its formula. The chips aren't editable; they
+// communicate "this value lives in Company Profile; edit it there".
+// Rendered above the inputs fieldset only when the consuming metric
+// actually has facts to pick up; absent for the source metric itself
+// (which carries the same names as local inputs) and for any future
+// metric that doesn't reference shared facts.
+function LinkedFactsStrip({
+  facts,
+  styles,
+}: {
+  facts: { name: string; value: Value }[];
+  styles: EditorStyles;
+}) {
+  return (
+    <fieldset style={styles.linkedFactsStrip}>
+      <legend style={styles.linkedFactsLegend}>
+        Linked facts · from Company Profile
+      </legend>
+      <div style={styles.linkedFactsList}>
+        {facts.map((f) => (
+          <span key={f.name} style={styles.linkedFactsChip}>
+            <span style={styles.linkedFactsChipName}>{f.name}</span>
+            <span style={styles.linkedFactsChipValue}>
+              {formatFactValue(f.value)}
+            </span>
+          </span>
+        ))}
+      </div>
+    </fieldset>
+  );
+}
+
+function formatFactValue(v: Value): string {
+  if (typeof v === "number") {
+    if (Number.isInteger(v)) return v.toLocaleString("en-US");
+    return v.toFixed(2).replace(/\.?0+$/, "");
+  }
+  if (typeof v === "boolean") return v ? "Yes" : "No";
+  return v;
 }
 
 // Materiality toggle — sits between the page header and the inputs
@@ -510,6 +643,79 @@ function WeightsSection({
           </div>
         );
       })}
+    </fieldset>
+  );
+}
+
+// Report section — the part of the metric that feeds the CSRD report
+// without touching the score. Two independent pieces:
+//
+//   * Disclosure figures — a live preview of the variables the user
+//     listed in `report = …`. Each renders "name = value" from the
+//     evaluation scope, coloured azure (input) / violet (computed) like
+//     the formula's scope chips. An identifier that doesn't resolve
+//     shows "= ?" so a typo in the report list is visible here rather
+//     than silently dropping out of the report.
+//   * Narrative — a free-text PAT explanation printed under the metric
+//     in the report. Nothing here affects the rating.
+//
+// Always rendered for a material metric (the narrative box is useful
+// even before any `report = …` line exists); the disclosure-figures
+// strip only appears once the formula declares at least one.
+function ReportSection({
+  styles,
+  reportVars,
+  evalScope,
+  inputNameSet,
+  narrative,
+  onChangeNarrative,
+}: {
+  styles: EditorStyles;
+  reportVars: string[];
+  evalScope: Record<string, Value> | null;
+  inputNameSet: Set<string>;
+  narrative: string;
+  onChangeNarrative: (narrative: string) => void;
+}) {
+  return (
+    <fieldset style={styles.section}>
+      <legend style={styles.sectionLegend}>Report</legend>
+      <p style={styles.weightsHelper}>
+        Variables listed in <code>report = …</code> (a comma-separated
+        list, like <code>score = …</code>) appear as disclosure figures
+        in the CSRD report — separate from the score, with no weight or
+        range. The narrative below is free text shown under this metric
+        in the report.
+      </p>
+      {reportVars.length > 0 && (
+        <div style={styles.scopeList} aria-label="Report disclosure figures">
+          {reportVars.map((name) => {
+            const v = evalScope?.[name];
+            return (
+              <span
+                key={name}
+                style={
+                  inputNameSet.has(name)
+                    ? styles.scopeChipInput
+                    : styles.scopeChipComputed
+                }
+              >
+                {name} = {v !== undefined ? formatValue(v) : "?"}
+              </span>
+            );
+          })}
+        </div>
+      )}
+      <label style={styles.materialityReasonLabel}>
+        Narrative (shown in the report)
+        <textarea
+          value={narrative}
+          onChange={(e) => onChangeNarrative(e.target.value)}
+          style={styles.materialityReasonField}
+          rows={4}
+          placeholder="e.g. Consumption fell after the 2024 lighting retrofit; ISO 50001 certification is planned for next year."
+        />
+      </label>
     </fieldset>
   );
 }
@@ -743,6 +949,18 @@ function FormulaHelpPanel({ styles }: { styles: EditorStyles }) {
         <dt style={styles.helpPanelTerm}>floor ceil round</dt>
         <dd style={styles.helpPanelDef}>Rounding to integer (down / up / nearest).</dd>
 
+        <dt style={styles.helpPanelTerm}>gas_m3_to_tco2 · kwh_to_tco2_it</dt>
+        <dd style={styles.helpPanelDef}>
+          VSME §30 emission-factor helpers.{" "}
+          <code>gas_m3_to_tco2(m3)</code> converts cubic-metres of
+          natural gas to tCO₂eq (factor 1.98 kg/m³).{" "}
+          <code>kwh_to_tco2_it(kwh)</code> converts kWh of Italian-grid
+          electricity to tCO₂eq location-based (factor 0.2526 kg/kWh,
+          ISPRA 2022). Lets an SME populate Scope 1/2 directly from
+          raw utility readings instead of running the calculation by
+          hand.
+        </dd>
+
         <dt style={styles.helpPanelTerm}>name = ...</dt>
         <dd style={styles.helpPanelDef}>
           Assignment. The left side is the variable name; valid identifiers
@@ -784,6 +1002,18 @@ function FormulaHelpPanel({ styles }: { styles: EditorStyles }) {
           complex math into intermediate computed variables and keep the
           final <code>score = …</code> a clean sum.
         </dd>
+
+        <dt style={styles.helpPanelTerm}>report = …</dt>
+        <dd style={styles.helpPanelDef}>
+          Names the variables to show as <em>disclosure figures</em> in
+          the CSRD report — a comma-separated list of identifiers
+          (<code>report = kwh_total, energy_intensity</code>). These are
+          printed as plain &ldquo;name = value&rdquo; figures, with{" "}
+          <strong>no</strong> weight, range, or effect on the score: the
+          report and the rating stay separate. Like <code>score</code>,
+          it can sit inside an <code>IF</code> and the last
+          <code> report = …</code> wins.
+        </dd>
       </dl>
 
       <pre style={styles.helpPanelCode}>
@@ -795,7 +1025,8 @@ IF renewable_share > 0.7
   excellence_bonus = 1
 END
 
-score = renewable_share + reduction + iso_50001 + excellence_bonus`}
+score = renewable_share + reduction + excellence_bonus
+report = kwh_total, kwh_renewable, renewable_share, iso_50001`}
       </pre>
     </div>
   );
@@ -904,6 +1135,7 @@ function FormulaEditor({
     input: styles.syntaxInput,
     computed: styles.syntaxComputed,
     score: styles.syntaxScore,
+    report: styles.syntaxReport,
     unknown: styles.syntaxUnknown,
     punct: styles.syntaxPunct,
     plain: styles.syntaxPlain,
@@ -1024,6 +1256,7 @@ function SyntaxLegend({ styles }: { styles: EditorStyles }) {
     { kind: "input", label: "inputs", sample: "kwh_total" },
     { kind: "computed", label: "computed", sample: "renewable_share" },
     { kind: "score", label: "score (output)", sample: "score" },
+    { kind: "report", label: "report (disclosure)", sample: "report" },
     { kind: "number", label: "numbers", sample: "42" },
     { kind: "string", label: "strings", sample: '"text"' },
     { kind: "literal", label: "booleans", sample: "TRUE" },
@@ -1037,6 +1270,7 @@ function SyntaxLegend({ styles }: { styles: EditorStyles }) {
     input: styles.syntaxInput,
     computed: styles.syntaxComputed,
     score: styles.syntaxScore,
+    report: styles.syntaxReport,
     unknown: styles.syntaxUnknown,
     punct: styles.syntaxPunct,
     plain: styles.syntaxPlain,
@@ -1086,7 +1320,14 @@ function InputRow({
         {input.name}
       </div>
       <div style={{ ...styles.inputType, ...typeStyle }}>{input.type}</div>
-      <div title={label}>{label}</div>
+      <div title={label}>
+        {label}
+        {input.required && (
+          <span style={styles.requiredMark} aria-label="required">
+            {" *"}
+          </span>
+        )}
+      </div>
       <div>
         <ValueField
           type={input.type}

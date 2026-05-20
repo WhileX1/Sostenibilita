@@ -2,14 +2,22 @@
 
 import { useMemo } from "react";
 import { useTheme } from "@/lib/themes";
+import { useButtonState } from "@/lib/ui/useButtonState";
 import { useAppDispatch, useAppSelector } from "@/store/hooks";
 import { openWindow } from "@/store/slices/windowsSlice";
-import { SCORED_METRICS } from "@/lib/scoring/config";
+import { SCORED_METRICS, getFacts } from "@/lib/scoring/config";
 import { computeMetricRating } from "@/lib/scoring/rating";
 import { AREAS, type WindowArea } from "@/lib/windows/registry";
 import { COLORS } from "@/lib/themes/tokens";
 
-const SCORED_AREAS: WindowArea[] = AREAS.filter((a) => a !== "Objective");
+// Areas whose metrics feed the aggregate rating. Objective is excluded
+// (its windows are system outputs); General is excluded because its
+// VSME B1/B2/C1 disclosures capture identification / narrative data
+// rather than scored performance, and would only render empty rows
+// here.
+const SCORED_AREAS: WindowArea[] = AREAS.filter(
+  (a) => a !== "Objective" && a !== "General",
+);
 
 type EsgStyles = ReturnType<typeof useTheme>["theme"]["pages"]["objective"]["ratingEsg"];
 
@@ -52,6 +60,13 @@ export default function RatingEsg() {
   const metricsById = useAppSelector((s) => s.metrics.byId);
   const materiality = useAppSelector((s) => s.esg.weights);
 
+  // Shared facts from fact-source metrics (Company Profile, today).
+  // Computed once per render and threaded into every per-metric rating
+  // call so consuming formulas resolve `total_employees`, `revenue_eur`
+  // etc. against the canonical values rather than the local input
+  // copies that were stripped during the v3 cleanup.
+  const facts = useMemo(() => getFacts(metricsById), [metricsById]);
+
   // Compute every metric's rating once per render. Cheap — `compile`
   // and `evaluate` together run sub-millisecond on the seed formulas.
   // Memoised on the slice references so unrelated re-renders (a
@@ -61,11 +76,11 @@ export default function RatingEsg() {
       id: m.id,
       title: m.title,
       area: m.area,
-      rating: computeMetricRating(metricsById[m.id]),
+      rating: computeMetricRating(metricsById[m.id], facts),
       weight: materiality[m.id] ?? 0,
       isMaterial: metricsById[m.id]?.isMaterial ?? true,
     }));
-  }, [metricsById, materiality]);
+  }, [metricsById, materiality, facts]);
 
   const overall = useMemo(() => aggregate(rows), [rows]);
   const totalMateriality = overall.weight;
@@ -139,12 +154,43 @@ export default function RatingEsg() {
 
       <p style={styles.footer}>
         Adjust materiality weights in the{" "}
-        <button type="button" onClick={openStrategy} style={styles.footerLink}>
+        <FooterLink onClick={openStrategy} styles={styles}>
           Strategy
-        </button>{" "}
+        </FooterLink>{" "}
         page; edit a metric&apos;s formula or sliders in its own window.
       </p>
     </div>
+  );
+}
+
+// Footer "Strategy" link — extracted so `useButtonState` lives at
+// the top of its own component (the parent renders this inline
+// inside a paragraph, where calling the hook would be fine, but
+// keeping the link's interaction surface localised mirrors the
+// pattern used by every other action button in the app).
+function FooterLink({
+  onClick,
+  styles,
+  children,
+}: {
+  onClick: () => void;
+  styles: ReturnType<typeof useTheme>["theme"]["pages"]["objective"]["ratingEsg"];
+  children: React.ReactNode;
+}) {
+  const state = useButtonState();
+  return (
+    <button
+      type="button"
+      {...state.handlers}
+      onClick={onClick}
+      style={{
+        ...styles.footerLink,
+        ...(state.state.hover ? styles.footerLinkHover : null),
+        ...(state.state.focused ? styles.footerLinkFocus : null),
+      }}
+    >
+      {children}
+    </button>
   );
 }
 

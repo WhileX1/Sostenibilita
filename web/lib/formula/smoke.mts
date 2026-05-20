@@ -155,6 +155,39 @@ check("case-insensitive keyword", `
 check("over 100 clamps", `score = 200`, {}, 100);
 check("under 0 clamps", `score = -50`, {}, 0);
 
+// VSME §30 emission-factor helpers. Inputs round-trip through the
+// score clamp, so we pick small enough conversion outputs that the
+// clamp doesn't kick in and we can verify the factor itself.
+//
+// Natural gas: 1000 m³ * 1.98 kg CO₂/m³ = 1980 kg = 1.98 t. Score
+// of 1.98 stays under 100 untouched, so the assertion checks the
+// raw factor.
+check(
+  "gas_m3_to_tco2",
+  `score = gas_m3_to_tco2(1000)`,
+  {},
+  1.98,
+);
+// Italian grid: 1000 kWh * 0.2526 kg CO₂eq/kWh = 252.6 kg = 0.2526 t.
+check(
+  "kwh_to_tco2_it",
+  `score = kwh_to_tco2_it(1000)`,
+  {},
+  0.2526,
+);
+// Composability inside a metric formula — typical SME flow: enter
+// kWh and gas m³, derive Scope 1 + 2 in tCO₂ for the score.
+// 50 m³ * 1.98e-3 = 0.099 t; 100 kWh * 0.2526e-3 = 0.02526 t;
+// total 0.12426 t.
+check(
+  "scope1+2 from raw consumption",
+  `scope1 = gas_m3_to_tco2(gas_m3)
+   scope2 = kwh_to_tco2_it(electricity_kwh)
+   score = scope1 + scope2`,
+  { gas_m3: 50, electricity_kwh: 100 },
+  0.12426,
+);
+
 // The seed formula from the spec discussion. No explicit clamp — the
 // evaluator clamps `score` to 0..100 at the boundary as a safety net.
 check(
@@ -181,7 +214,14 @@ check(
 );
 
 // Errors
-checkErr("missing score", `x = 10`, {}, "must assign 'score'");
+//
+// A formula without `score = …` is *not* an error any more — VSME B1/B2/C1
+// general-information disclosures use `formula: 'report = …'` with no score,
+// and the evaluator returns `score: null` for those (see
+// `evaluate.ts` "No score = … line — fine for a disclosure-only formula"
+// comment). The old "missing score" test was retired together with that
+// relaxation; there is no replacement positive test here because every
+// other smoke test below exercises the score path implicitly.
 checkErr("undef variable", `score = banana`, {}, "undefined variable 'banana'");
 checkErr("div zero", `score = 10 / 0`, {}, "division by zero");
 // String + math: clear "math operator needs numbers" message naming the
@@ -370,6 +410,153 @@ const { extractScoreVarsFromText } = await import("./scoreVars.ts");
   const r = extractScoreVarsFromText(`score = sqrt(a) + max(b, c) +`);
   assert.deepEqual(r.map((v) => v.name).sort(), ["a", "b", "c"]);
   passed++;
+}
+
+// report = … — a declarative disclosure list. It must not affect the
+// score, must be allowed inside IF, and the parser must reject a list
+// that isn't a clean chain of identifiers.
+check("report line does not affect score", `report = a\nscore = a`, { a: 50 }, 50);
+check(
+  "report inside IF does not affect score",
+  `score = 7\nIF true\n  report = score\nEND`,
+  {},
+  7,
+);
+checkErr("empty report list", `report =\nscore = 1`, {}, "expected a variable name");
+checkErr("report non-identifier", `report = 5\nscore = 1`, {}, "expected a variable name");
+checkErr(
+  "report trailing operator",
+  `report = a +\nscore = a`,
+  { a: 1 },
+  "after report list",
+);
+
+// extractReportVars + extractReportVarsFromText — the report-side twin
+// of the score-vars extraction, three-tier text fallback included.
+{
+  const { extractReportVars, extractReportVarsFromText } = await import(
+    "./reportVars.ts"
+  );
+  const compileProg = (src: string) => {
+    const t = tokenize(src);
+    if (!t.ok) throw new Error(`tokenize failed: ${t.error.message}`);
+    const p = parse(t.value);
+    if (!p.ok) throw new Error(`parse failed: ${p.error.message}`);
+    return p.value;
+  };
+
+  // Plain comma-separated list.
+  assert.deepEqual(extractReportVars(compileProg("report = a, b, c")), [
+    "a",
+    "b",
+    "c",
+  ]);
+  passed++;
+
+  // No `report = …` → empty list.
+  assert.deepEqual(extractReportVars(compileProg("score = 1")), []);
+  passed++;
+
+  // Last `report = …` wins; an IF-nested one is reachable via the walk.
+  {
+    const prog = compileProg(
+      `report = a\nIF true\n  report = a, b\nEND\nscore = 1`,
+    );
+    assert.deepEqual(extractReportVars(prog), ["a", "b"]);
+    passed++;
+  }
+
+  // Duplicate names collapse to one disclosure row.
+  assert.deepEqual(extractReportVars(compileProg("report = a, b, a")), [
+    "a",
+    "b",
+  ]);
+  passed++;
+
+  // Text tier 1 — full compile.
+  assert.deepEqual(
+    extractReportVarsFromText(`x = 1\nreport = x, y\nscore = x`),
+    ["x", "y"],
+  );
+  passed++;
+
+  // Text tier 2 — an unrelated line is broken (missing END), but the
+  // `report = …` line is isolated and parsed on its own.
+  assert.deepEqual(
+    extractReportVarsFromText(`IF cond\n  bad = 1\nreport = a, b`),
+    ["a", "b"],
+  );
+  passed++;
+
+  // Text tier 3 — the report line itself is in flight (`report = a, b, `).
+  assert.deepEqual(extractReportVarsFromText(`report = a, b, `), ["a", "b"]);
+  passed++;
+
+  // No `report = …` line at all → empty.
+  assert.deepEqual(extractReportVarsFromText(`score = a`), []);
+  passed++;
+}
+
+// sliceFormula — backward static slicing + AST pretty-printer.
+{
+  const { sliceFormula } = await import("./slice.ts");
+  const compileProg = (src: string) => {
+    const t = tokenize(src);
+    if (!t.ok) throw new Error(`tokenize failed: ${t.error.message}`);
+    const p = parse(t.value);
+    if (!p.ok) throw new Error(`parse failed: ${p.error.message}`);
+    return p.value;
+  };
+
+  // Score slice keeps only what feeds `score`; report slice only what
+  // feeds the report figures — `a` and `b` are distinct between them.
+  {
+    const prog = compileProg(`a = x + 1\nb = x + 2\nscore = a\nreport = b`);
+    assert.equal(sliceFormula(prog, ["score"], false), `a = x + 1\nscore = a`);
+    assert.equal(sliceFormula(prog, ["b"], true), `b = x + 2\nreport = b`);
+    passed++;
+  }
+
+  // A shared intermediate appears in both slices (the "ripetuti" case).
+  {
+    const prog = compileProg(`s = x / 2\nscore = s\nreport = s`);
+    assert.equal(sliceFormula(prog, ["score"], false), `s = x / 2\nscore = s`);
+    assert.equal(sliceFormula(prog, ["s"], true), `s = x / 2\nreport = s`);
+    passed++;
+  }
+
+  // An IF survives in the slice, with its condition, when a needed
+  // assignment lives inside it.
+  {
+    const prog = compileProg(
+      `bonus = 0\nIF flag\n  bonus = 10\nEND\nscore = bonus`,
+    );
+    assert.equal(
+      sliceFormula(prog, ["score"], false),
+      `bonus = 0\nIF flag\n  bonus = 10\nEND\nscore = bonus`,
+    );
+    passed++;
+  }
+
+  // The sliced score formula re-compiles and evaluates to the same
+  // number — dead code (`b`) is dropped without changing the result.
+  {
+    const prog = compileProg(`a = x + 1\nb = x + 99\nscore = a`);
+    const r = run(sliceFormula(prog, ["score"], false), { x: 9 });
+    assert.ok(r.ok && r.value.score === 10);
+    passed++;
+  }
+
+  // The pretty-printer keeps parentheses only where dropping them
+  // would change how the source re-parses.
+  {
+    const prog = compileProg(`score = (a + b) * c - d`);
+    assert.equal(
+      sliceFormula(prog, ["score"], false),
+      `score = (a + b) * c - d`,
+    );
+    passed++;
+  }
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

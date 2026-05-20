@@ -51,8 +51,9 @@ export interface Token {
   pos: Position;
 }
 
-// AST. The script is a sequence of statements; each statement is either an
-// assignment or an IF block (with an optional ELSE branch).
+// AST. The script is a sequence of statements; each statement is an
+// assignment, an IF block (with an optional ELSE branch), or a `report`
+// declaration.
 export type Statement =
   | {
       kind: "Assign";
@@ -65,6 +66,16 @@ export type Statement =
       cond: Expr;
       thenBranch: Statement[];
       elseBranch: Statement[];
+      pos: Position;
+    }
+  // `report = a, b, c` — a comma-separated list of identifiers the
+  // metric surfaces as disclosure figures in the CSRD report. Purely
+  // declarative: it produces no value and has no effect on the score,
+  // so the evaluator skips it. Like `score`, the last `report = …`
+  // wins when several appear (e.g. one per IF branch).
+  | {
+      kind: "Report";
+      names: string[];
       pos: Position;
     };
 

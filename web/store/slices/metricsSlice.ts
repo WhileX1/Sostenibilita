@@ -1,5 +1,5 @@
 import { createSlice, type PayloadAction } from "@reduxjs/toolkit";
-import { SCORED_METRICS } from "@/lib/scoring/config";
+import { INFORMATION_METRICS } from "@/lib/scoring/config";
 import type { Value } from "@/lib/formula";
 
 // User-programmable per-metric config: a list of named/typed inputs, a
@@ -10,15 +10,47 @@ import type { Value } from "@/lib/formula";
 
 export type InputType = "number" | "boolean" | "string";
 
+// Metadata for a file attached to an input as supporting evidence.
+// The bytes live in IndexedDB (see store/persist/attachments.ts) keyed
+// by `id`; only this lightweight record is held in Redux / localStorage.
+export interface FileRef {
+  // Random key into the IndexedDB attachment store.
+  id: string;
+  // Original filename, shown in the editor and the report.
+  name: string;
+  // MIME type as reported by the browser ("" when it gave none).
+  type: string;
+  // Size in bytes — shown so the user can sanity-check the upload.
+  size: number;
+}
+
 export interface InputDefinition {
   // Identifier the formula references. Must be a valid identifier
   // ([a-zA-Z_][a-zA-Z0-9_]*) and not collide with a DSL keyword/builtin —
-  // the input editor enforces both before dispatching addInput / updateInput.
+  // the input editor enforces both before dispatching addInput.
   name: string;
   type: InputType;
   // Optional human-facing label shown next to the input row in the editor.
   // Falls back to `name` when absent.
   label?: string;
+  // VSME Basic Module disclosure that must be provided. The editor
+  // surfaces this with an asterisk next to the label so the user
+  // can tell core identification / compliance fields apart from
+  // optional ones at a glance. Not enforced at dispatch time (a
+  // partial entry should not block editing), only visual. Default
+  // is `false` (optional).
+  required?: boolean;
+  // Reject negative numbers for inputs that have no physical
+  // negative meaning (energy in kWh, water in m³, headcount,
+  // hours worked, incidents). The slice clamps negative values to
+  // 0 at the dispatch boundary so a typo like `-5` doesn't poison
+  // downstream score calculations (a negative consumption would
+  // produce nonsensical intensities). Some numeric fields *can*
+  // legitimately go negative (gender pay gap can be negative when
+  // women earn more than men), so this is opt-in per input rather
+  // than blanket on every `type === "number"`. Default is `false`
+  // (any finite number accepted).
+  nonNegative?: boolean;
 }
 
 export interface VarRange {
@@ -44,7 +76,7 @@ export interface MetricConfig {
   inputs: InputDefinition[];
   formula: string;
   // Current-year values keyed by input name. Always has the same keys as
-  // `inputs` — the addInput / removeInput / updateInput reducers keep this
+  // `inputs` — the addInput / removeInput reducers keep this
   // invariant. A future migration to per-year history would wrap this in
   // `Record<year, Record<name, Value>>` (see persist.ts for the upgrade
   // path).
@@ -70,6 +102,31 @@ export interface MetricConfig {
   // rating. Variables without an entry here default to [0, 100], the
   // identity for already-normalized components.
   ranges: Record<string, VarRange>;
+  // Free-form narrative shown under the metric in the Reporting CSRD
+  // window — the PAT-style explanation (data provenance, actions taken,
+  // context) that numbers alone can't carry. Deliberately separate from
+  // the score: nothing here feeds the rating. Optional; the report
+  // renders the narrative block only when the text is non-empty.
+  narrative?: string;
+  // Structured tables — list-shaped disclosure data that doesn't fit
+  // the single-row inputs model. Keyed by `TableSchema.name`; each
+  // entry is the user's rows for that table in display order. The
+  // schemas themselves live in `lib/guided/tables.ts` (code, not
+  // persisted) — only the data crosses the localStorage boundary.
+  // Today B1 (sites, subsidiaries, certifications) is the only
+  // consumer; future metrics opt in by declaring a schema in the
+  // tables module. Optional; metrics with no schema persist nothing.
+  tables?: Record<string, Record<string, Value>[]>;
+  // Disclosure-level supporting documents — a flat list of file
+  // attachments that belong to the metric as a whole rather than to
+  // any single input. Used by the GuidedDisclosure UI (VSME B1/B2/C1)
+  // where one bilancio backs every size number at once and pinning
+  // it to a single `revenue_eur` would mis-frame the evidence. The
+  // scored MetricEditor continues to use `inputs[].attachment` for
+  // its per-input evidence; both fields coexist and both feed the
+  // Reporting CSRD "Supporting documents" appendix. The bytes live
+  // in IndexedDB keyed by `id`, exactly like `InputDefinition.attachment`.
+  documents?: FileRef[];
 }
 
 // Per-type "blank" used when adding a new input or repairing a missing
@@ -96,12 +153,14 @@ interface MetricsState {
 // Seed for Energy Consumption — calibrated for an Italian SME doing
 // light manufacturing (~200 MWh/year, ~1.5M€ revenue), the kind of
 // company GRI 302 / ESRS E1 reporting tooling actually targets. The
-// formula computes the four components on their *natural scale*
-// (fractions, kWh/€, boolean); the judgement of "what counts as good"
-// lives in the per-component ranges below — no `* 100` rescaling in
-// the formula because the range does that work.
+// formula computes its score components on their *natural scale*
+// (fractions, kWh/€); the judgement of "what counts as good" lives in
+// the per-component ranges below — no `* 100` rescaling in the
+// formula because the range does that work.
 //
-// Components:
+// Variables — the numeric ones are the score components; the boolean
+// one(s) are surfaced in report = … as disclosure figures, not scored
+// (a yes/no flag has no meaningful 0–100 judgement range):
 // - `renewable_share`  — fraction of consumed energy from renewable
 //                        sources. Higher is better.
 // - `reduction`        — year-over-year reduction in absolute kWh.
@@ -118,16 +177,18 @@ interface MetricsState {
 //
 // Seed values represent an SME that's started its energy transition
 // (30% renewables, 7% YoY reduction, decent intensity) but hasn't
-// gone for the ISO 50001 cert — leaving an obvious "what if I
-// certify?" lever for the user to pull. With midpoint weights the
-// rating works out to roughly 41 / 100.
+// gone for the ISO 50001 cert — left unchecked as the headline
+// disclosure gap. With midpoint weights the rating works out to
+// roughly 55 / 100.
 // Seed for CO₂ Emissions — calibrated for the same Italian SME profile
 // as the energy seed (~200 MWh/year, ~1.5M€ revenue, light
 // manufacturing). The formula again computes components on their
 // natural scale and lets the per-component ranges do the "what's good"
 // judgement work.
 //
-// Components:
+// Variables — the numeric ones are the score components; the boolean
+// one(s) are surfaced in report = … as disclosure figures, not scored
+// (a yes/no flag has no meaningful 0–100 judgement range):
 // - `reduction`         — year-over-year reduction in absolute tCO₂
 //                          (Scope 1 + 2). Higher is better; an
 //                          increase clamps to 0.
@@ -145,28 +206,30 @@ interface MetricsState {
 // fleet) and Scope 2 ≈ 40 tCO₂ (location-based, ~200 MWh × 0.2
 // kgCO₂/kWh after the energy seed's renewable share), down 14% from
 // last year, no SBTi commitment yet. With midpoint weights this lands
-// around 60/100 — a reasonable starting point given the strong YoY
-// trend and decent intensity, with the missing SBTi as the obvious
-// improvement lever.
+// around 89/100 — the strong YoY reduction and decent intensity carry
+// the score now that the unmet SBTi flag is disclosed, not scored.
 const CO2_EMISSIONS_SEED: MetricConfig = {
   isMaterial: true,
   inputs: [
-    { name: "scope1_tco2", type: "number", label: "Scope 1 emissions (tCO₂eq/year)" },
+    {
+      name: "scope1_tco2",
+      type: "number",
+      label: "Scope 1 emissions (tCO₂eq/year)",
+      nonNegative: true,
+    },
     {
       name: "scope2_tco2",
       type: "number",
       label: "Scope 2 emissions (tCO₂eq/year, location-based)",
+      nonNegative: true,
     },
     {
       name: "tco2_previous",
       type: "number",
       label: "Previous year total (tCO₂eq/year)",
+      nonNegative: true,
     },
-    {
-      name: "revenue_eur",
-      type: "number",
-      label: "Annual revenue (€)",
-    },
+    // `revenue_eur` resolved as a fact from Company Profile.
     {
       name: "sbti_validated",
       type: "boolean",
@@ -177,12 +240,14 @@ const CO2_EMISSIONS_SEED: MetricConfig = {
 reduction = (tco2_previous - total_emissions) / tco2_previous
 carbon_intensity = total_emissions * 1000 / revenue_eur
 
-score = reduction + sbti_validated - carbon_intensity`,
+score = reduction - carbon_intensity
+report = total_emissions, scope1_tco2, scope2_tco2, carbon_intensity, sbti_validated`,
+  narrative:
+    "Scope 1 covers natural-gas heating and the company fleet; Scope 2 is location-based, derived from metered electricity. Total emissions fell ~14% year-on-year, mainly through the higher renewable electricity share. No SBTi-validated reduction target has been set yet — formalising one is the next planned step.",
   values: {
     scope1_tco2: 50,
     scope2_tco2: 40,
     tco2_previous: 105,
-    revenue_eur: 1500000,
     sbti_validated: false,
   },
   weights: {},
@@ -207,7 +272,9 @@ score = reduction + sbti_validated - carbon_intensity`,
 // their natural scale; the per-component ranges encode the "what
 // counts as good" judgement.
 //
-// Components:
+// Variables — the numeric ones are the score components; the boolean
+// one(s) are surfaced in report = … as disclosure figures, not scored
+// (a yes/no flag has no meaningful 0–100 judgement range):
 // - `recycle_share`           — fraction of water demand met by
 //                                recycled / reused water. Higher is
 //                                better.
@@ -230,26 +297,59 @@ score = reduction + sbti_validated - carbon_intensity`,
 // m³/day for cleaning, sanitary, light process water), 10% recycled
 // (the floor most SMEs achieve without a dedicated water system),
 // 9% YoY reduction, no formal water management plan. With midpoint
-// weights this lands around 44/100.
+// weights this lands around 59/100.
 const WATER_USAGE_SEED: MetricConfig = {
   isMaterial: true,
   inputs: [
-    { name: "m3_total", type: "number", label: "Total water withdrawal (m³/year)" },
+    {
+      name: "m3_total",
+      type: "number",
+      label: "Total water withdrawal (m³/year)",
+      nonNegative: true,
+    },
     {
       name: "m3_recycled",
       type: "number",
       label: "Recycled / reused water (m³/year)",
+      nonNegative: true,
+    },
+    // VSME §35 second sentence — "the undertaking shall separately
+    // present the amount of water withdrawn at sites located in
+    // areas of high water-stress". A pure disclosure (not scored):
+    // a company in a water-stress area cannot help its location,
+    // and downstream readers (banks, large customers) want the
+    // raw figure to do their own water-risk assessment. The
+    // Aqueduct Water Risk Atlas is the canonical reference for
+    // classifying sites; the user enters the total volume across
+    // any such sites.
+    {
+      name: "m3_high_water_stress",
+      type: "number",
+      label: "Withdrawal at sites in high water-stress areas (m³/year)",
+      nonNegative: true,
+    },
+    // VSME §36 — "If the undertaking has production processes in
+    // place which significantly consume water, it shall disclose
+    // its water consumption calculated as the difference between
+    // its water withdrawal and water discharge from its production
+    // processes." Captured as a single discharge volume; the
+    // formula derives consumption = withdrawal − discharge. For an
+    // SME whose process water just flows back to the municipal
+    // network (sanitary, cleaning), discharge ≈ withdrawal and the
+    // computed consumption sits close to zero.
+    {
+      name: "m3_discharge",
+      type: "number",
+      label: "Water discharged from production processes (m³/year)",
+      nonNegative: true,
     },
     {
       name: "m3_previous",
       type: "number",
       label: "Previous year withdrawal (m³/year)",
+      nonNegative: true,
     },
-    {
-      name: "revenue_eur",
-      type: "number",
-      label: "Annual revenue (€)",
-    },
+    // `revenue_eur` resolved as a fact from Company Profile.
     {
       name: "water_management_plan",
       type: "boolean",
@@ -259,13 +359,18 @@ const WATER_USAGE_SEED: MetricConfig = {
   formula: `recycle_share = m3_recycled / m3_total
 reduction = (m3_previous - m3_total) / m3_previous
 water_intensity = m3_total * 1000 / revenue_eur
+water_consumption = m3_total - m3_discharge
 
-score = recycle_share + reduction + water_management_plan - water_intensity`,
+score = recycle_share + reduction - water_intensity
+report = m3_total, m3_recycled, m3_high_water_stress, m3_discharge, water_consumption, recycle_share, water_intensity, water_management_plan`,
+  narrative:
+    "Water is withdrawn from the municipal network for sanitary use, cleaning, and light process needs. Around 10% is reused after basic treatment; withdrawal fell ~9% year-on-year following leak repairs. The Milan production site is not classified as a high water-stress area by the Aqueduct Water Risk Atlas, so the §35 high-stress withdrawal is zero. About 90% of withdrawn water is discharged back to the municipal network after use; the residual ~10% is the share retained or evaporated in cleaning operations (the §36 water-consumption figure). A formal water management plan has not yet been adopted.",
   values: {
     m3_total: 2000,
     m3_recycled: 200,
+    m3_high_water_stress: 0,
+    m3_discharge: 1800,
     m3_previous: 2200,
-    revenue_eur: 1500000,
     water_management_plan: false,
   },
   weights: {},
@@ -294,7 +399,9 @@ score = recycle_share + reduction + water_management_plan - water_intensity`,
 // circular economy) indicators expressed on their natural scale; the
 // per-component ranges encode the "what counts as good" judgement.
 //
-// Components:
+// Variables — the numeric ones are the score components; the boolean
+// one(s) are surfaced in report = … as disclosure figures, not scored
+// (a yes/no flag has no meaningful 0–100 judgement range):
 // - `recycle_share`     — fraction of waste diverted from disposal
 //                          (recycled, reused, recovered). Higher is
 //                          better. The headline circular-economy metric.
@@ -318,51 +425,73 @@ score = recycle_share + reduction + water_management_plan - water_intensity`,
 // already covers paper/plastic/glass; 60% reflects that baseline plus
 // some shop-floor sorting), 4% hazardous (light manufacturing has
 // some chemicals/oils but isn't a heavy emitter), 7% YoY reduction,
-// no ISO 14001. With midpoint weights this lands around 59/100 — a
-// decent starting point with the missing certification and the small
-// hazardous-waste fraction as obvious improvement levers.
+// no ISO 14001. With midpoint weights this lands around 73/100 — a
+// solid circular-economy profile; the small hazardous-waste fraction
+// is the main scored drag, and the missing ISO 14001 is disclosed.
 const WASTE_MANAGEMENT_SEED: MetricConfig = {
   isMaterial: true,
   inputs: [
-    { name: "t_total", type: "number", label: "Total waste generated (t/year)" },
     {
-      name: "t_diverted",
+      name: "t_total",
       type: "number",
-      label: "Diverted from disposal (recycled / recovered, t/year)",
+      label: "Total waste generated (t/year)",
+      nonNegative: true,
+    },
+    // VSME §38(b) requires the diverted figure split into recycling
+    // and reuse. The two are distinct circular-economy signals — an
+    // SME that recycles steel scrap (a recovery pathway) is in a
+    // different position than one that returns wooden pallets to
+    // suppliers (a reuse loop) — so the standard wants them
+    // reported separately, even if both contribute to the same
+    // `t_diverted` aggregate inside the score formula.
+    {
+      name: "t_recycled",
+      type: "number",
+      label: "Diverted to recycling (t/year)",
+      nonNegative: true,
+    },
+    {
+      name: "t_reused",
+      type: "number",
+      label: "Diverted to reuse (t/year)",
+      nonNegative: true,
     },
     {
       name: "t_hazardous",
       type: "number",
       label: "Hazardous waste (t/year)",
+      nonNegative: true,
     },
     {
       name: "t_previous",
       type: "number",
       label: "Previous year total (t/year)",
+      nonNegative: true,
     },
-    {
-      name: "revenue_eur",
-      type: "number",
-      label: "Annual revenue (€)",
-    },
+    // `revenue_eur` resolved as a fact from Company Profile.
     {
       name: "iso_14001",
       type: "boolean",
       label: "ISO 14001 certification",
     },
   ],
-  formula: `recycle_share = t_diverted / t_total
+  formula: `t_diverted = t_recycled + t_reused
+t_non_hazardous = t_total - t_hazardous
+recycle_share = t_diverted / t_total
 hazardous_share = t_hazardous / t_total
 reduction = (t_previous - t_total) / t_previous
 waste_intensity = t_total * 1000 / revenue_eur
 
-score = recycle_share + reduction + iso_14001 - hazardous_share - waste_intensity`,
+score = recycle_share + reduction - hazardous_share - waste_intensity
+report = t_total, t_non_hazardous, t_hazardous, t_recycled, t_reused, t_diverted, recycle_share, iso_14001`,
+  narrative:
+    "Waste figures are taken from the waste-transfer registers (registro di carico e scarico / FIR). About 60% is diverted from disposal through municipal and shop-floor separate collection — most of it via recycling streams (paper, plastic, metal scrap), a smaller share via reuse loops (wooden pallets returned to suppliers). The hazardous fraction is limited to oils and solvents. ISO 14001 certification is the main lever to formalise current practices.\n\nMaterial mass-flow (VSME §38(c), required for manufacturing): the production process consumes steel sheet (~120 t/year input), packaging cardboard (~5 t/year), and lubricants (~0.5 t/year). A structured material-flow table is planned for a future release; for now this figure lives in the narrative.",
   values: {
     t_total: 25,
-    t_diverted: 15,
+    t_recycled: 13,
+    t_reused: 2,
     t_hazardous: 1,
     t_previous: 27,
-    revenue_eur: 1500000,
     iso_14001: false,
   },
   weights: {},
@@ -397,7 +526,9 @@ score = recycle_share + reduction + iso_14001 - hazardous_share - waste_intensit
 // in the sibling `social/inclusivity` metric so the two pages don't
 // double-count the same component.
 //
-// Components:
+// Variables — the numeric ones are the score components; the boolean
+// one(s) are surfaced in report = … as disclosure figures, not scored
+// (a yes/no flag has no meaningful 0–100 judgement range):
 // - `training_intensity`  — average training hours per employee per
 //                            year. Higher is better.
 // - `permanent_share`     — fraction of headcount on permanent
@@ -418,26 +549,31 @@ score = recycle_share + reduction + iso_14001 - hazardous_share - waste_intensit
 // SME average of ~10–15 h, below the "investing-in-people" mark of
 // 30+), 42 permanent contracts (84% — typical IT manufacturing
 // share), no formal welfare programme. With midpoint weights this
-// lands around 46/100 — decent baseline with welfare and training
-// volume as the obvious improvement levers.
+// lands around 61/100 — training volume is the main scored lever; the
+// missing welfare programme is disclosed, not scored.
 const HUMAN_RESOURCES_SEED: MetricConfig = {
   isMaterial: true,
   inputs: [
-    { name: "total_employees", type: "number", label: "Total headcount" },
+    // `total_employees` is consumed as a fact from Company Profile —
+    // no local input here. Same pattern in every social/governance
+    // seed that needs the headcount.
     {
       name: "voluntary_leavers",
       type: "number",
       label: "Voluntary leavers (year)",
+      nonNegative: true,
     },
     {
       name: "training_hours_total",
       type: "number",
       label: "Total training hours delivered (year)",
+      nonNegative: true,
     },
     {
       name: "permanent_contracts",
       type: "number",
       label: "Employees on permanent contracts",
+      nonNegative: true,
     },
     {
       name: "welfare_program",
@@ -449,9 +585,11 @@ const HUMAN_RESOURCES_SEED: MetricConfig = {
 training_intensity = training_hours_total / total_employees
 permanent_share = permanent_contracts / total_employees
 
-score = training_intensity + permanent_share + welfare_program - turnover_rate`,
+score = training_intensity + permanent_share - turnover_rate
+report = total_employees, permanent_contracts, training_hours_total, turnover_rate, welfare_program`,
+  narrative:
+    "Headcount and contract data come from the payroll system; training hours are logged per course by HR. 84% of staff hold permanent contracts and voluntary turnover sits at ~10%, in line with the sector. A structured welfare programme has not yet been introduced and is the main planned improvement.",
   values: {
-    total_employees: 50,
     voluntary_leavers: 5,
     training_hours_total: 800,
     permanent_contracts: 42,
@@ -481,7 +619,9 @@ score = training_intensity + permanent_share + welfare_program - turnover_rate`,
 // light manufacturing, historically male-dominated sector). GRI 405
 // (Diversity & Equal Opportunity) / ESRS S1-9, S1-16 indicators.
 //
-// Components:
+// Variables — the numeric ones are the score components; the boolean
+// one(s) are surfaced in report = … as disclosure figures, not scored
+// (a yes/no flag has no meaningful 0–100 judgement range):
 // - `women_share`             — fraction of women in total headcount.
 //                                Higher is better.
 // - `women_leadership_share`  — fraction of women in leadership
@@ -512,32 +652,36 @@ score = training_intensity + permanent_share + welfare_program - turnover_rate`,
 // 2 employees with disabilities (4% — borderline-compliant for the
 // 36–50 bracket, would fail the 7% mandate above 50), 8% gender pay
 // gap (around the Italian manufacturing median), no formal inclusion
-// policy. With midpoint weights this lands around 43/100 — inclusion
-// policy and leadership representation are the obvious improvement
-// levers.
+// policy. With midpoint weights this lands around 54/100 — leadership
+// representation is the main scored lever; the missing inclusion
+// policy is disclosed, not scored.
 const INCLUSIVITY_SEED: MetricConfig = {
   isMaterial: true,
   inputs: [
-    { name: "total_employees", type: "number", label: "Total headcount" },
+    // `total_employees` resolved as a fact from Company Profile.
     {
       name: "women_total",
       type: "number",
       label: "Women in workforce",
+      nonNegative: true,
     },
     {
       name: "leadership_count",
       type: "number",
       label: "Leadership roles (managers + supervisors)",
+      nonNegative: true,
     },
     {
       name: "women_leadership",
       type: "number",
       label: "Women in leadership",
+      nonNegative: true,
     },
     {
       name: "disabled_employees",
       type: "number",
       label: "Employees with disabilities",
+      nonNegative: true,
     },
     {
       name: "gender_pay_gap",
@@ -554,9 +698,11 @@ const INCLUSIVITY_SEED: MetricConfig = {
 women_leadership_share = women_leadership / leadership_count
 disability_share = disabled_employees / total_employees
 
-score = women_share + women_leadership_share + disability_share + inclusive_policy - gender_pay_gap`,
+score = women_share + women_leadership_share + disability_share - gender_pay_gap
+report = women_share, women_leadership_share, disability_share, gender_pay_gap, inclusive_policy`,
+  narrative:
+    "Women make up 30% of the workforce but only 20% of leadership roles, reflecting the historically male-dominated manufacturing sector. The adjusted gender pay gap (~8%) is computed across comparable roles. No formal inclusion policy is in place yet, and disability employment is below the Legge 68/99 quota that applies above 50 employees.",
   values: {
-    total_employees: 50,
     women_total: 15,
     leadership_count: 10,
     women_leadership: 2,
@@ -594,7 +740,9 @@ score = women_share + women_leadership_share + disability_share + inclusive_poli
 // risk assessment, RLS — Rappresentante dei Lavoratori per la
 // Sicurezza).
 //
-// Components:
+// Variables — the numeric ones are the score components; the boolean
+// one(s) are surfaced in report = … as disclosure figures, not scored
+// (a yes/no flag has no meaningful 0–100 judgement range):
 // - `incident_rate`              — recordable incidents per million
 //                                   hours worked (LTIFR — the EU
 //                                   convention; multiply by 1e6 in
@@ -621,31 +769,35 @@ score = women_share + women_leadership_share + disability_share + inclusive_poli
 // Italian light manufacturing), 30 lost days, 600 hours of safety
 // training (12 h/employee — above the 8 h mandatory minimum for
 // medium-risk roles), no ISO 45001. With midpoint weights this
-// lands around 45/100 — driven down by the average incident rate
-// and the missing certification.
+// lands around 59/100 — held back by the average incident rate; the
+// missing ISO 45001 is disclosed, not scored.
 const HEALTH_AND_SAFETY_SEED: MetricConfig = {
   isMaterial: true,
   inputs: [
-    { name: "total_employees", type: "number", label: "Total headcount" },
+    // `total_employees` resolved as a fact from Company Profile.
     {
       name: "hours_worked",
       type: "number",
       label: "Total hours worked (year)",
+      nonNegative: true,
     },
     {
       name: "recordable_incidents",
       type: "number",
       label: "Recordable incidents (year)",
+      nonNegative: true,
     },
     {
       name: "lost_days",
       type: "number",
       label: "Days lost to injury (year)",
+      nonNegative: true,
     },
     {
       name: "safety_training_hours",
       type: "number",
       label: "Safety-specific training hours (year)",
+      nonNegative: true,
     },
     {
       name: "iso_45001",
@@ -657,9 +809,11 @@ const HEALTH_AND_SAFETY_SEED: MetricConfig = {
 lost_day_intensity = lost_days / total_employees
 safety_training_intensity = safety_training_hours / total_employees
 
-score = safety_training_intensity + iso_45001 - incident_rate - lost_day_intensity`,
+score = safety_training_intensity - incident_rate - lost_day_intensity
+report = recordable_incidents, incident_rate, lost_days, safety_training_intensity, iso_45001`,
+  narrative:
+    "Incident and lost-day figures come from the mandatory injury register kept under D.Lgs. 81/08. Two recordable incidents occurred during the year (LTIFR ~20, around the sector median); safety training averages 12 hours per employee, above the statutory minimum. ISO 45001 certification is the main lever to strengthen the management system.",
   values: {
-    total_employees: 50,
     hours_worked: 100000,
     recordable_incidents: 2,
     lost_days: 30,
@@ -695,7 +849,9 @@ score = safety_training_intensity + iso_45001 - incident_rate - lost_day_intensi
 // (binding only for listed and state-controlled companies — non-listed
 // SMEs are evaluated against the *recommendation*, not the mandate).
 //
-// Components:
+// Variables — the numeric ones are the score components; the boolean
+// one(s) are surfaced in report = … as disclosure figures, not scored
+// (a yes/no flag has no meaningful 0–100 judgement range):
 // - `independence_share`     — fraction of independent directors.
 //                               Higher is better.
 // - `women_share`            — fraction of women on the board.
@@ -719,27 +875,35 @@ score = safety_training_intensity + iso_45001 - incident_rate - lost_day_intensi
 // the listed-company benchmark), 5 meetings/year, CEO and Chair
 // overlapping (the founder holds both roles — the most common
 // Italian SME pattern). With midpoint weights this lands around
-// 36/100 — governance is the area where Italian SMEs typically
-// score lowest, and the seed reflects that honestly. Splitting the
-// CEO/Chair roles is the highest-impact lever.
+// 47/100 — governance is the area where Italian SMEs typically
+// score lowest, and the seed reflects that honestly. The CEO/Chair
+// split is disclosed, not scored.
 const CDA_SEED: MetricConfig = {
   isMaterial: true,
   inputs: [
-    { name: "board_size", type: "number", label: "Board members (total)" },
+    {
+      name: "board_size",
+      type: "number",
+      label: "Board members (total)",
+      nonNegative: true,
+    },
     {
       name: "independent_directors",
       type: "number",
       label: "Independent directors",
+      nonNegative: true,
     },
     {
       name: "women_directors",
       type: "number",
       label: "Women on the board",
+      nonNegative: true,
     },
     {
       name: "board_meetings",
       type: "number",
       label: "Board meetings per year",
+      nonNegative: true,
     },
     {
       name: "ceo_chair_separated",
@@ -750,7 +914,10 @@ const CDA_SEED: MetricConfig = {
   formula: `independence_share = independent_directors / board_size
 women_share = women_directors / board_size
 
-score = independence_share + women_share + board_meetings + ceo_chair_separated`,
+score = independence_share + women_share + board_meetings
+report = board_size, independence_share, women_share, board_meetings, ceo_chair_separated`,
+  narrative:
+    "The board has five members, typical for a family-controlled S.r.l., with one independent director and one woman; it met five times during the year. The CEO and Chair roles are currently held by the same person — separating them is the highest-impact governance improvement identified.",
   values: {
     board_size: 5,
     independent_directors: 1,
@@ -788,7 +955,9 @@ score = independence_share + women_share + board_meetings + ceo_chair_separated`
 // Directive 2019/1937 (whistleblowing — mandatory for >50-employee
 // companies since Dec 2023).
 //
-// Components:
+// Variables — the numeric ones are the score components; the boolean
+// one(s) are surfaced in report = … as disclosure figures, not scored
+// (a yes/no flag has no meaningful 0–100 judgement range):
 // - `code_of_ethics`               — boolean: written code of ethics
 //                                     adopted and disseminated. The
 //                                     entry-level governance control.
@@ -817,26 +986,24 @@ score = independence_share + women_share + board_meetings + ceo_chair_separated`
 // heavier Modello 231, with minimal compliance training (1 h per
 // employee — the "we did the mandatory briefing" floor) and no
 // documented violations. With midpoint weights this lands around
-// 65/100 — higher than the other governance seeds because the
-// regulatory baseline forces a couple of "yes" answers, with
-// Modello 231 and meaningful training as the obvious levers.
+// 63/100 — the score now rests on two numeric components (compliance
+// training intensity and a clean violations record); the three
+// governance booleans are disclosed via report = …, not scored.
 const ETHICS_AND_COMPLIANCE_SEED: MetricConfig = {
   isMaterial: true,
   inputs: [
-    {
-      name: "total_employees",
-      type: "number",
-      label: "Total headcount",
-    },
+    // `total_employees` resolved as a fact from Company Profile.
     {
       name: "compliance_training_hours",
       type: "number",
       label: "Anti-corruption / compliance training hours (year)",
+      nonNegative: true,
     },
     {
       name: "compliance_violations",
       type: "number",
       label: "Documented violations / sanctions (year)",
+      nonNegative: true,
     },
     {
       name: "code_of_ethics",
@@ -856,9 +1023,11 @@ const ETHICS_AND_COMPLIANCE_SEED: MetricConfig = {
   ],
   formula: `compliance_training_intensity = compliance_training_hours / total_employees
 
-score = code_of_ethics + model_231 + whistleblowing_channel + compliance_training_intensity - compliance_violations`,
+score = compliance_training_intensity - compliance_violations
+report = code_of_ethics, model_231, whistleblowing_channel, compliance_violations`,
+  narrative:
+    "A code of ethics and a whistleblowing channel (D.Lgs. 24/2023) are in place, the latter implemented on crossing the 50-employee threshold; no compliance violations were recorded during the year. The Modello 231 organisational model has not been adopted yet — increasingly requested by large customers, it is the main planned step.",
   values: {
-    total_employees: 50,
     compliance_training_hours: 50,
     compliance_violations: 0,
     code_of_ethics: true,
@@ -885,139 +1054,82 @@ score = code_of_ethics + model_231 + whistleblowing_channel + compliance_trainin
   },
 };
 
-// Seed for Supply Chain — same Italian SME profile (~50 employees,
-// light manufacturing, ~60 active suppliers). GRI 308 (Supplier
-// Environmental Assessment) / GRI 414 (Supplier Social Assessment) /
-// ESRS G1-2 (management of relationships with suppliers) indicators,
-// plus the geographic-concentration dimension that maps to the
-// EU's emerging due-diligence regime (CSDDD, CBAM).
-//
-// Components:
-// - `screened_share`        — fraction of *critical* suppliers
-//                              (the ones representing ~80% of spend
-//                              by Pareto) that have been ESG-evaluated
-//                              via questionnaire or audit. Higher is
-//                              better.
-// - `local_share`           — fraction of total suppliers based in
-//                              Italy or the EU. Higher is better —
-//                              shorter physical chain, common
-//                              regulatory framework, lower CBAM
-//                              exposure for ex-EU carbon-intensive
-//                              imports.
-// - `audit_intensity`       — on-site supplier audits performed per
-//                              year, divided by critical suppliers.
-//                              0.1 = one audit covering 10% of
-//                              critical suppliers; 1.0 = every
-//                              critical supplier audited annually.
-// - `supplier_code_adopted` — boolean: formal supplier code of
-//                              conduct in force (signed by suppliers
-//                              as part of contracting).
-//
-// Seed values: 60 active suppliers, 10 critical (the Pareto top),
-// 3 of those ESG-screened (30% — typical SME starting point), 45
-// EU-based (75%), 1 on-site audit in the year, no formal supplier
-// code of conduct. With midpoint weights this lands around 29/100 —
-// the lowest seed in the app, reflecting that supply-chain due
-// diligence is genuinely the weakest ESG area for Italian SMEs.
-// Adopting a supplier code and formalising critical-supplier
-// screening are the high-impact levers.
-const SUPPLY_CHAIN_SEED: MetricConfig = {
-  isMaterial: true,
-  inputs: [
-    { name: "total_suppliers", type: "number", label: "Total active suppliers" },
-    {
-      name: "critical_suppliers",
-      type: "number",
-      label: "Critical suppliers (~80% of spend)",
-    },
-    {
-      name: "esg_screened_suppliers",
-      type: "number",
-      label: "ESG-screened critical suppliers",
-    },
-    {
-      name: "local_suppliers",
-      type: "number",
-      label: "Suppliers based in Italy or EU",
-    },
-    {
-      name: "supplier_audits",
-      type: "number",
-      label: "On-site supplier audits performed (year)",
-    },
-    {
-      name: "supplier_code_adopted",
-      type: "boolean",
-      label: "Formal supplier code of conduct in force",
-    },
-  ],
-  formula: `screened_share = esg_screened_suppliers / critical_suppliers
-local_share = local_suppliers / total_suppliers
-audit_intensity = supplier_audits / critical_suppliers
-
-score = screened_share + local_share + audit_intensity + supplier_code_adopted`,
-  values: {
-    total_suppliers: 60,
-    critical_suppliers: 10,
-    esg_screened_suppliers: 3,
-    local_suppliers: 45,
-    supplier_audits: 1,
-    supplier_code_adopted: false,
-  },
-  weights: {},
-  // - screened_share [0, 1]: identity. 100% critical suppliers
-  //   ESG-evaluated is the natural ceiling.
-  // - local_share [0, 1]: identity. 100% EU is rare in practice
-  //   (some inputs are intrinsically global) but the rating
-  //   saturates at the boundary, so over-estimating the ceiling
-  //   doesn't distort the seed.
-  // - audit_intensity [0, 1]: 1 audit per critical supplier per
-  //   year is "excellent" oversight; below 0.5 most critical
-  //   suppliers go years without a visit.
-  // - supplier_code_adopted [0, 1]: identity for the boolean.
-  ranges: {
-    screened_share: { min: 0, max: 1 },
-    local_share: { min: 0, max: 1 },
-    audit_intensity: { min: 0, max: 1 },
-    supplier_code_adopted: { min: 0, max: 1 },
-  },
-};
-
 const ENERGY_CONSUMPTION_SEED: MetricConfig = {
   isMaterial: true,
+  // The four cells of the VSME §29 energy table — Electricity ×
+  // Fuels by Renewable × Non-renewable. Split out as four distinct
+  // inputs (rather than a single `kwh_total` + `kwh_renewable` pair)
+  // so the standard's required 2×2 disclosure can be reconstructed
+  // without lossy aggregation. The grand-total / row-total /
+  // column-total are derived in the formula below; the editor and
+  // the report read those as computed values, never as user input.
+  // Utility bills natively report kWh — the report applies the
+  // ÷1000 conversion to MWh required by §29 at display time.
   inputs: [
-    { name: "kwh_total", type: "number", label: "Total consumption (kWh/year)" },
     {
-      name: "kwh_renewable",
+      name: "electricity_renewable_kwh",
       type: "number",
-      label: "From renewable sources (kWh/year)",
+      label: "Electricity — renewable (kWh/year)",
+      nonNegative: true,
+    },
+    {
+      name: "electricity_non_renewable_kwh",
+      type: "number",
+      label: "Electricity — non-renewable (kWh/year)",
+      nonNegative: true,
+    },
+    {
+      name: "fuels_renewable_kwh",
+      type: "number",
+      label: "Fuels — renewable (kWh/year)",
+      nonNegative: true,
+    },
+    {
+      name: "fuels_non_renewable_kwh",
+      type: "number",
+      label: "Fuels — non-renewable (kWh/year)",
+      nonNegative: true,
     },
     {
       name: "kwh_previous",
       type: "number",
-      label: "Previous year consumption (kWh/year)",
+      label: "Previous year total consumption (kWh/year)",
+      nonNegative: true,
     },
-    {
-      name: "revenue_eur",
-      type: "number",
-      label: "Annual revenue (€)",
-    },
+    // `revenue_eur` resolved as a fact from Company Profile.
     {
       name: "iso_50001",
       type: "boolean",
       label: "ISO 50001 certification",
     },
   ],
-  formula: `renewable_share = kwh_renewable / kwh_total
+  // The downstream score components (`renewable_share`, `reduction`,
+  // `energy_intensity`) keep the same names and the same scale they
+  // had in the kwh_total / kwh_renewable shape, so the existing
+  // `ranges` calibration (0..1 fraction, 0..0.1 reduction, 0.05..0.3
+  // intensity) still applies and the metric's overall rating reads
+  // exactly the same for an equivalent input. The four split cells
+  // and the row totals also surface in `report = …` so the Reporting
+  // CSRD's §29 table renderer (read from `config.values`) and the
+  // generic "Disclosure figures" list both have the data they need.
+  formula: `electricity_total = electricity_renewable_kwh + electricity_non_renewable_kwh
+fuels_total = fuels_renewable_kwh + fuels_non_renewable_kwh
+kwh_total = electricity_total + fuels_total
+renewable_total = electricity_renewable_kwh + fuels_renewable_kwh
+renewable_share = renewable_total / kwh_total
 reduction = (kwh_previous - kwh_total) / kwh_previous
 energy_intensity = kwh_total / revenue_eur
 
-score = renewable_share + reduction + iso_50001 - energy_intensity`,
+score = renewable_share + reduction - energy_intensity
+report = electricity_renewable_kwh, electricity_non_renewable_kwh, fuels_renewable_kwh, fuels_non_renewable_kwh, electricity_total, fuels_total, kwh_total, renewable_share, energy_intensity, iso_50001`,
+  narrative:
+    "Energy consumption is split between electricity (drawn from the grid against monthly utility invoices) and fuels (mainly natural gas for space heating; a small fleet contributes marginally). Renewable electricity is backed by a Guarantee-of-Origin supply contract — the entire renewable share lives in that column. The ~7% year-on-year drop follows a 2024 LED relamping of the production hall. ISO 50001 is not yet in place and is the main improvement lever identified for the next reporting cycle.",
   values: {
-    kwh_total: 200000,
-    kwh_renewable: 60000,
+    electricity_renewable_kwh: 60000,
+    electricity_non_renewable_kwh: 90000,
+    fuels_renewable_kwh: 0,
+    fuels_non_renewable_kwh: 50000,
     kwh_previous: 215000,
-    revenue_eur: 1500000,
     iso_50001: false,
   },
   weights: {},
@@ -1068,44 +1180,51 @@ const POLLUTION_SEED: MetricConfig = {
   notMaterialReason:
     "Not material: light manufacturing, no significant emissions to air, water, or soil reported under E-PRTR thresholds.",
   inputs: [
-    { name: "voc_kg", type: "number", label: "VOC emissions to air (kg/year)" },
+    {
+      name: "voc_kg",
+      type: "number",
+      label: "VOC emissions to air (kg/year)",
+      nonNegative: true,
+    },
     {
       name: "wastewater_m3",
       type: "number",
       label: "Wastewater discharged (m³/year)",
+      nonNegative: true,
     },
     {
       name: "wastewater_treated_m3",
       type: "number",
       label: "Wastewater pre-treated before discharge (m³/year)",
+      nonNegative: true,
     },
     {
       name: "svhc_substances_count",
       type: "number",
       label: "REACH SVHC substances in use (count)",
+      nonNegative: true,
     },
     {
       name: "pollution_violations",
       type: "number",
       label: "Documented pollution-related sanctions (year)",
+      nonNegative: true,
     },
-    {
-      name: "revenue_eur",
-      type: "number",
-      label: "Annual revenue (€)",
-    },
+    // `revenue_eur` resolved as a fact from Company Profile.
   ],
   formula: `voc_intensity = voc_kg / revenue_eur * 1000
 treated_share = wastewater_treated_m3 / wastewater_m3
 
-score = treated_share - voc_intensity - svhc_substances_count - pollution_violations`,
+score = treated_share - voc_intensity - svhc_substances_count - pollution_violations
+report = voc_kg, treated_share, svhc_substances_count, pollution_violations`,
+  narrative:
+    "VOC emissions arise from solvents and cleaning agents and are estimated from purchase records. About 80% of wastewater receives basic pre-treatment before discharge to the municipal network; one REACH SVHC substance is in use and no pollution-related sanctions were recorded. Quantities remain below E-PRTR reporting thresholds.",
   values: {
     voc_kg: 100,
     wastewater_m3: 1500,
     wastewater_treated_m3: 1200,
     svhc_substances_count: 1,
     pollution_violations: 0,
-    revenue_eur: 1500000,
   },
   weights: {},
   ranges: {
@@ -1125,16 +1244,23 @@ const BIODIVERSITY_SEED: MetricConfig = {
   notMaterialReason:
     "Not material: operations confined to existing industrial premises, no land use in or near protected areas.",
   inputs: [
-    { name: "site_area_m2", type: "number", label: "Total site area (m²)" },
+    {
+      name: "site_area_m2",
+      type: "number",
+      label: "Total site area (m²)",
+      nonNegative: true,
+    },
     {
       name: "green_area_m2",
       type: "number",
       label: "Permeable / vegetated area (m²)",
+      nonNegative: true,
     },
     {
       name: "nearest_protected_km",
       type: "number",
       label: "Distance to nearest protected area (km)",
+      nonNegative: true,
     },
     {
       name: "biodiversity_plan",
@@ -1144,7 +1270,10 @@ const BIODIVERSITY_SEED: MetricConfig = {
   ],
   formula: `green_share = green_area_m2 / site_area_m2
 
-score = green_share + nearest_protected_km + biodiversity_plan`,
+score = green_share + nearest_protected_km
+report = site_area_m2, green_area_m2, green_share, nearest_protected_km, biodiversity_plan`,
+  narrative:
+    "Operations are confined to an existing industrial plot; about 20% of the site area is permeable or vegetated. The nearest protected area (Natura 2000) lies roughly 8 km away, so direct ecological impact is limited. No formal biodiversity action plan has been adopted.",
   values: {
     site_area_m2: 3000,
     green_area_m2: 600,
@@ -1166,178 +1295,647 @@ score = green_share + nearest_protected_km + biodiversity_plan`,
   },
 };
 
-// ESRS S2 — workers in the value chain (NOT the company's own
-// workforce — that's S1). The headline indicators are supplier
-// labor-rights screening, contractual human-rights clauses, and
-// disclosed incidents. Distinct from `governance/supply-chain`
-// (which covers ESG screening generally) — S2 is specifically
-// labor practices in upstream tiers.
-const VALUE_CHAIN_WORKERS_SEED: MetricConfig = {
-  isMaterial: false,
-  notMaterialReason:
-    "Covered indirectly via the Supply Chain metric (ESRS G1-2). A standalone S2 assessment would require value-chain mapping beyond current scope.",
+// VSME C3 — GHG reduction targets and climate transition. Scored on the
+// concrete signals of commitment: an absolute Scope 1+2 reduction
+// target, progress towards it, a forward-looking horizon, and the
+// presence of a transition plan for high-impact-sector undertakings.
+const GHG_TARGETS_SEED: MetricConfig = {
+  isMaterial: true,
   inputs: [
     {
-      name: "tier1_suppliers",
+      name: "baseline_tco2",
       type: "number",
-      label: "Tier-1 suppliers (direct contracts)",
+      label: "Baseline year emissions (tCO₂eq)",
+      nonNegative: true,
     },
     {
-      name: "tier1_labor_audited",
+      name: "target_tco2",
       type: "number",
-      label: "Tier-1 suppliers audited for labor practices",
+      label: "Target year emissions (tCO₂eq, Scope 1+2)",
+      nonNegative: true,
     },
     {
-      name: "human_rights_clause",
+      name: "current_tco2",
+      type: "number",
+      label: "Latest year emissions (tCO₂eq, Scope 1+2)",
+      nonNegative: true,
+    },
+    {
+      name: "years_to_target",
+      type: "number",
+      label: "Years remaining until target",
+      nonNegative: true,
+    },
+    {
+      name: "transition_plan",
       type: "boolean",
-      label: "Human-rights clause in standard supplier contracts",
+      label: "Climate transition plan adopted",
     },
     {
-      name: "living_wage_committed",
+      name: "sbti_aligned",
       type: "boolean",
-      label: "Public living-wage commitment in supply chain",
-    },
-    {
-      name: "labor_violations_disclosed",
-      type: "number",
-      label: "Disclosed labor incidents in supply chain (year)",
+      label: "Target aligned with SBTi / 1.5°C trajectory",
     },
   ],
-  formula: `labor_audit_share = tier1_labor_audited / tier1_suppliers
+  formula: `target_ambition = (baseline_tco2 - target_tco2) / baseline_tco2
+progress = (baseline_tco2 - current_tco2) / (baseline_tco2 - target_tco2)
 
-score = labor_audit_share + human_rights_clause + living_wage_committed - labor_violations_disclosed`,
+score = target_ambition + progress + transition_plan + sbti_aligned
+report = baseline_tco2, target_tco2, current_tco2, target_ambition, progress, years_to_target, transition_plan, sbti_aligned`,
+  narrative:
+    "An absolute Scope 1+2 reduction target has been set against a 2022 baseline. Roughly a third of the planned reduction has been delivered to date; no formal transition plan has been adopted yet, and the target is not formally SBTi-validated.",
   values: {
-    tier1_suppliers: 30,
-    tier1_labor_audited: 2,
-    human_rights_clause: false,
-    living_wage_committed: false,
-    labor_violations_disclosed: 0,
+    baseline_tco2: 105,
+    target_tco2: 60,
+    current_tco2: 90,
+    years_to_target: 6,
+    transition_plan: false,
+    sbti_aligned: false,
   },
   weights: {},
+  // - target_ambition [0, 0.5]: a 50% absolute cut against baseline
+  //   is "excellent" SME ambition; below 10% the target is cosmetic.
+  // - progress [0, 1]: 0 = no progress yet, 1 = target already met.
+  // - transition_plan, sbti_aligned [0, 1]: identity for the booleans.
   ranges: {
-    labor_audit_share: { min: 0, max: 1 },
-    human_rights_clause: { min: 0, max: 1 },
-    living_wage_committed: { min: 0, max: 1 },
-    labor_violations_disclosed: { min: 0, max: 3 },
+    target_ambition: { min: 0, max: 0.5 },
+    progress: { min: 0, max: 1 },
+    transition_plan: { min: 0, max: 1 },
+    sbti_aligned: { min: 0, max: 1 },
   },
 };
 
-// ESRS S3 — affected communities. For an industrial SME the
-// "community" is the neighbourhood and municipality near the site:
-// local hires, civic investment, formal grievance channel, complaint
-// volume.
-const AFFECTED_COMMUNITIES_SEED: MetricConfig = {
-  isMaterial: false,
-  notMaterialReason:
-    "Not material: no operational impact on local communities outside standard noise / traffic from the production site.",
+// VSME C4 — climate-related physical and transition risks. Scored on
+// whether the undertaking has identified hazards, assessed exposure,
+// and started adaptation actions. The bare presence of an assessment
+// is the dominant signal at the SME level; sophistication of the
+// methodology is out of scope here.
+const CLIMATE_RISKS_SEED: MetricConfig = {
+  isMaterial: true,
   inputs: [
-    { name: "total_employees", type: "number", label: "Total headcount" },
     {
-      name: "local_employees",
-      type: "number",
-      label: "Employees living within ~30 km of the site",
+      name: "risks_identified",
+      type: "boolean",
+      label: "Climate hazards and transition events identified",
     },
     {
-      name: "community_investments_eur",
+      name: "exposure_assessed",
+      type: "boolean",
+      label: "Exposure & sensitivity of assets/activities assessed",
+    },
+    {
+      name: "adaptation_actions",
+      type: "boolean",
+      label: "Adaptation actions taken or planned",
+    },
+    {
+      name: "high_risk_count",
       type: "number",
-      label: "Local sponsorships / donations (€/year)",
+      label: "Risks rated 'high' (count)",
+      nonNegative: true,
+    },
+    {
+      name: "medium_risk_count",
+      type: "number",
+      label: "Risks rated 'medium' (count)",
+      nonNegative: true,
+    },
+    {
+      name: "low_risk_count",
+      type: "number",
+      label: "Risks rated 'low' (count)",
+      nonNegative: true,
+    },
+    {
+      name: "horizon_years",
+      type: "number",
+      label: "Longest assessment horizon (years)",
+      nonNegative: true,
+    },
+  ],
+  formula: `total_risks = high_risk_count + medium_risk_count + low_risk_count
+weighted_risk = (high_risk_count * 3 + medium_risk_count * 1) / 3
+
+score = risks_identified + exposure_assessed + adaptation_actions - weighted_risk
+report = risks_identified, exposure_assessed, adaptation_actions, total_risks, high_risk_count, medium_risk_count, horizon_years`,
+  narrative:
+    "A first-pass climate risk screening identified physical hazards (heatwaves, intense rainfall) and transition exposures (energy prices, customer decarbonisation demands). Exposure has been mapped to the production site and main customers; one risk is currently rated 'high' and two 'medium'. Adaptation actions are at the planning stage.",
+  values: {
+    risks_identified: true,
+    exposure_assessed: true,
+    adaptation_actions: false,
+    high_risk_count: 1,
+    medium_risk_count: 2,
+    low_risk_count: 3,
+    horizon_years: 10,
+  },
+  weights: {},
+  // - risks_identified / exposure_assessed / adaptation_actions [0, 1]:
+  //   identity for the booleans — each is a step on the maturity
+  //   ladder.
+  // - weighted_risk [0, 3]: high-risk-equivalent count. 3 means a
+  //   single high or three medium risks; above that suggests
+  //   significant unmanaged climate exposure.
+  ranges: {
+    risks_identified: { min: 0, max: 1 },
+    exposure_assessed: { min: 0, max: 1 },
+    adaptation_actions: { min: 0, max: 1 },
+    weighted_risk: { min: 0, max: 3 },
+  },
+};
+
+// VSME B10 — workforce remuneration, collective bargaining and
+// training. Distinct from B8 (Workforce general) and C5 (Diversity &
+// Inclusion): B10 is specifically the *pay & training* compliance
+// trio that VSME treats as Basic-module mandatory disclosure for SMEs.
+const PAY_AND_TRAINING_SEED: MetricConfig = {
+  isMaterial: true,
+  inputs: [
+    // `total_employees` resolved as a fact from Company Profile.
+    {
+      name: "above_minimum_wage",
+      type: "boolean",
+      label: "All employees paid at or above national minimum wage",
+    },
+    {
+      name: "gender_pay_gap",
+      type: "number",
+      label: "Unadjusted gender pay gap (fraction, e.g. 0.08 = 8%)",
+    },
+    {
+      name: "collective_bargaining_covered",
+      type: "number",
+      label: "Employees covered by collective bargaining agreements",
+      nonNegative: true,
+    },
+    {
+      name: "training_hours_women",
+      type: "number",
+      label: "Training hours delivered to women (year, total)",
+      nonNegative: true,
+    },
+    {
+      name: "training_hours_men",
+      type: "number",
+      label: "Training hours delivered to men (year, total)",
+      nonNegative: true,
+    },
+    {
+      name: "women_total",
+      type: "number",
+      label: "Women in workforce (headcount)",
+      nonNegative: true,
+    },
+  ],
+  formula: `bargaining_share = collective_bargaining_covered / total_employees
+men_total = total_employees - women_total
+training_per_woman = training_hours_women / women_total
+training_per_man = training_hours_men / men_total
+avg_training_hours = (training_hours_women + training_hours_men) / total_employees
+
+score = above_minimum_wage + bargaining_share + avg_training_hours - gender_pay_gap
+report = above_minimum_wage, gender_pay_gap, bargaining_share, training_per_woman, training_per_man, avg_training_hours`,
+  narrative:
+    "All employees are paid at or above the national minimum wage set by the applicable CCNL. Collective bargaining coverage is full thanks to the sector agreement; the unadjusted gender pay gap sits around 8%. Average training delivered is in line with the sector — slightly higher for men due to the historical workforce composition.",
+  values: {
+    above_minimum_wage: true,
+    gender_pay_gap: 0.08,
+    collective_bargaining_covered: 50,
+    training_hours_women: 220,
+    training_hours_men: 580,
+    women_total: 15,
+  },
+  weights: {},
+  // - above_minimum_wage [0, 1]: identity. Below minimum wage is
+  //   illegal; the lever lives in the gender_pay_gap field.
+  // - bargaining_share [0, 1]: identity. CCNL coverage in Italy is
+  //   structurally high, hence the natural ceiling.
+  // - avg_training_hours [0, 40]: 0 = no training, 40 = "investing-
+  //   in-people" cap matching the HR seed's training_intensity scale.
+  // - gender_pay_gap [0, 0.2]: same scale as the Inclusivity seed —
+  //   20% is the upper bound where the rating saturates at the bad end.
+  ranges: {
+    above_minimum_wage: { min: 0, max: 1 },
+    bargaining_share: { min: 0, max: 1 },
+    avg_training_hours: { min: 0, max: 40 },
+    gender_pay_gap: { min: 0, max: 0.2 },
+  },
+};
+
+// VSME C6 — human rights policies and processes covering the
+// undertaking's own workforce. Yes/no maturity ladder with a
+// complaints-handling check: the question is whether a written
+// commitment exists and what it covers, not the volume of incidents
+// (that lives in C7).
+const HUMAN_RIGHTS_POLICIES_SEED: MetricConfig = {
+  isMaterial: true,
+  inputs: [
+    {
+      name: "policy_in_force",
+      type: "boolean",
+      label: "Code of conduct or human-rights policy adopted",
+    },
+    {
+      name: "covers_child_labour",
+      type: "boolean",
+      label: "Policy covers child labour",
+    },
+    {
+      name: "covers_forced_labour",
+      type: "boolean",
+      label: "Policy covers forced labour",
+    },
+    {
+      name: "covers_human_trafficking",
+      type: "boolean",
+      label: "Policy covers human trafficking",
+    },
+    {
+      name: "covers_discrimination",
+      type: "boolean",
+      label: "Policy covers discrimination",
+    },
+    {
+      name: "covers_accident_prevention",
+      type: "boolean",
+      label: "Policy covers accident prevention",
+    },
+    {
+      name: "complaints_mechanism",
+      type: "boolean",
+      label: "Complaints-handling mechanism in place",
+    },
+  ],
+  formula: `coverage = (covers_child_labour + covers_forced_labour + covers_human_trafficking + covers_discrimination + covers_accident_prevention) / 5
+
+score = policy_in_force + coverage + complaints_mechanism
+report = policy_in_force, covers_child_labour, covers_forced_labour, covers_human_trafficking, covers_discrimination, covers_accident_prevention, complaints_mechanism, coverage`,
+  narrative:
+    "A code of conduct is in force and covers the four core topics (child labour, forced labour, human trafficking, discrimination). Accident prevention is addressed in the separate D.Lgs. 81/08 framework rather than the code itself. A formal complaints-handling mechanism is provided through the whistleblowing channel.",
+  values: {
+    policy_in_force: true,
+    covers_child_labour: true,
+    covers_forced_labour: true,
+    covers_human_trafficking: true,
+    covers_discrimination: true,
+    covers_accident_prevention: false,
+    complaints_mechanism: true,
+  },
+  weights: {},
+  // - policy_in_force, complaints_mechanism [0, 1]: identity for the
+  //   boolean headline gates.
+  // - coverage [0, 1]: average of the five topical coverage flags.
+  ranges: {
+    policy_in_force: { min: 0, max: 1 },
+    coverage: { min: 0, max: 1 },
+    complaints_mechanism: { min: 0, max: 1 },
+  },
+};
+
+// VSME C7 — confirmed severe human rights incidents in the
+// undertaking's own workforce and value chain. Lower is better; a
+// clean year is the goal, any confirmed incident counts heavily. This
+// is where the previous standalone Value Chain Workers / Affected
+// Communities / Consumers & End-users metrics collapse into the VSME
+// reading.
+const HUMAN_RIGHTS_INCIDENTS_SEED: MetricConfig = {
+  isMaterial: true,
+  inputs: [
+    {
+      name: "own_workforce_incidents",
+      type: "number",
+      label: "Confirmed incidents in own workforce (year)",
+      nonNegative: true,
+    },
+    {
+      name: "value_chain_incidents",
+      type: "number",
+      label: "Confirmed incidents in value chain workers (year)",
+      nonNegative: true,
+    },
+    {
+      name: "community_incidents",
+      type: "number",
+      label: "Confirmed incidents involving affected communities (year)",
+      nonNegative: true,
+    },
+    {
+      name: "consumer_incidents",
+      type: "number",
+      label: "Confirmed incidents involving consumers / end-users (year)",
+      nonNegative: true,
+    },
+    {
+      name: "remediation_actions",
+      type: "boolean",
+      label: "Remediation actions taken for any confirmed incidents",
+    },
+  ],
+  formula: `total_incidents = own_workforce_incidents + value_chain_incidents + community_incidents + consumer_incidents
+
+score = remediation_actions - total_incidents
+report = own_workforce_incidents, value_chain_incidents, community_incidents, consumer_incidents, total_incidents, remediation_actions`,
+  narrative:
+    "No confirmed severe human rights incidents have been recorded in the reporting period, in the own workforce or in known value-chain tiers. A remediation protocol is in place should any incident be confirmed in the future.",
+  values: {
+    own_workforce_incidents: 0,
+    value_chain_incidents: 0,
+    community_incidents: 0,
+    consumer_incidents: 0,
+    remediation_actions: true,
+  },
+  weights: {},
+  // - remediation_actions [0, 1]: identity for the boolean.
+  // - total_incidents [0, 3]: 0 = clean year (the goal), 3 = a
+  //   pattern that demands structural action. The `−` sign in the
+  //   score expression inverts the contribution.
+  ranges: {
+    remediation_actions: { min: 0, max: 1 },
+    total_incidents: { min: 0, max: 3 },
+  },
+};
+
+// VSME C8 — revenues from controversial sectors and exclusion from
+// EU reference benchmarks aligned with the Paris Agreement. Lower
+// revenue share in any of the listed sectors is better; default seed
+// is "no exposure" because most Italian light-manufacturing SMEs
+// don't operate in these sectors.
+const CONTROVERSIAL_SECTORS_SEED: MetricConfig = {
+  isMaterial: true,
+  inputs: [
+    // `revenue_eur` resolved as a fact from Company Profile.
+    {
+      name: "rev_controversial_weapons",
+      type: "number",
+      label: "Revenue from controversial weapons (€)",
+      nonNegative: true,
+    },
+    {
+      name: "rev_tobacco",
+      type: "number",
+      label: "Revenue from tobacco cultivation / production (€)",
+      nonNegative: true,
+    },
+    {
+      name: "rev_fossil_fuel",
+      type: "number",
+      label: "Revenue from fossil fuel sector (€)",
+      nonNegative: true,
+    },
+    {
+      name: "rev_pesticides",
+      type: "number",
+      label: "Revenue from pesticide / agrochemical manufacturing (€)",
+      nonNegative: true,
+    },
+    {
+      name: "eu_benchmark_excluded",
+      type: "boolean",
+      label: "Excluded from EU Paris-aligned reference benchmarks",
+    },
+  ],
+  formula: `controversial_revenue = rev_controversial_weapons + rev_tobacco + rev_fossil_fuel + rev_pesticides
+controversial_share = controversial_revenue / revenue_eur
+
+score = -controversial_share - eu_benchmark_excluded
+report = rev_controversial_weapons, rev_tobacco, rev_fossil_fuel, rev_pesticides, controversial_share, eu_benchmark_excluded`,
+  narrative:
+    "The undertaking does not derive revenue from controversial weapons, tobacco, fossil fuels or agrochemicals, and is not subject to any EU Paris-aligned benchmark exclusion. This disclosure is provided proactively to support due-diligence requests from banks and large customers.",
+  values: {
+    rev_controversial_weapons: 0,
+    rev_tobacco: 0,
+    rev_fossil_fuel: 0,
+    rev_pesticides: 0,
+    eu_benchmark_excluded: false,
+  },
+  weights: {},
+  // - controversial_share [0, 1]: identity. 0 = no exposure (the
+  //   goal), 1 = the entire revenue comes from listed sectors. The
+  //   `−` sign in the score expression inverts the contribution.
+  // - eu_benchmark_excluded [0, 1]: identity for the boolean; `−`
+  //   sign because exclusion is the bad-end signal.
+  ranges: {
+    controversial_share: { min: 0, max: 1 },
+    eu_benchmark_excluded: { min: 0, max: 1 },
+  },
+};
+
+// VSME B1 — basis for preparation / company profile. A disclosure
+// entry: captured and printed, but excluded from the materiality
+// rating because the data here identifies the undertaking rather than
+// measuring its performance.
+//
+// The inputs cover only the short, structured identifiers the editor
+// renders cleanly (legal form, NACE, headcount, turnover, country, a
+// few yes/no flags). The free-form material — site geolocations, the
+// list of subsidiaries when consolidated, the certifications held, and
+// any classified/sensitive omissions — lives in the narrative textarea
+// where paragraphs and lists actually fit. The "formula" is a no-op
+// (`score = 0`) kept only so the metric editor's evaluation pipeline
+// doesn't choke; the Reporting CSRD output renders the inputs and
+// narrative directly.
+const COMPANY_PROFILE_SEED: MetricConfig = {
+  isMaterial: true,
+  inputs: [
+    // VSME §24(a) — the very first thing the standard asks the
+    // undertaking to disclose: which of the two modules it has chosen.
+    // Modelled as a boolean (`true` = Option B = Basic + Comprehensive,
+    // `false` = Option A = Basic only) rather than a string enum so we
+    // don't have to extend the input-type system for a single field.
+    // The Reporting CSRD renders this back into the canonical
+    // "Option A / Option B" wording so the report reads correctly.
+    {
+      name: "reports_comprehensive",
+      type: "boolean",
+      label: "Also reports the Comprehensive Module (Option B)",
+    },
+    // VSME §12 — the reporting year. Captured here so the Reporting
+    // CSRD subtitle reads `for FY <year>` from a single source of
+    // truth instead of a hardcoded literal, and so the "Roll over
+    // to next year" action has a number to bump. Numeric input
+    // (e.g. 2024), `nonNegative` because negative years are not a
+    // thing; `required` because the report explicitly carries the
+    // FY tag and a missing year would render `FY 0` which looks
+    // broken to a reader.
+    {
+      name: "reporting_year",
+      type: "number",
+      label: "Reporting financial year",
+      required: true,
+      nonNegative: true,
+    },
+    { name: "legal_form", type: "string", label: "Legal form", required: true },
+    {
+      name: "nace_code",
+      type: "string",
+      label: "NACE sector code(s)",
+      required: true,
+    },
+    {
+      name: "balance_sheet_eur",
+      type: "number",
+      label: "Balance sheet total (€)",
+      required: true,
+      nonNegative: true,
     },
     {
       name: "revenue_eur",
       type: "number",
-      label: "Annual revenue (€)",
+      label: "Annual turnover (€)",
+      required: true,
+      nonNegative: true,
     },
     {
-      name: "community_grievance_channel",
-      type: "boolean",
-      label: "Formal community grievance channel in place",
-    },
-    {
-      name: "community_complaints",
+      name: "total_employees",
       type: "number",
-      label: "Community complaints received (year)",
+      label: "Employees (headcount or FTE)",
+      required: true,
+      nonNegative: true,
+    },
+    {
+      name: "country",
+      type: "string",
+      label: "Country of primary operations",
+      required: true,
+    },
+    {
+      name: "report_consolidated",
+      type: "boolean",
+      label: "Report prepared on a consolidated basis (incl. subsidiaries)",
+    },
+    {
+      name: "has_certifications",
+      type: "boolean",
+      label: "Holds sustainability certifications / labels",
+    },
+    {
+      name: "has_omissions",
+      type: "boolean",
+      label: "Disclosures omitted as classified or sensitive",
     },
   ],
-  formula: `local_share = local_employees / total_employees
-community_giving_intensity = community_investments_eur / revenue_eur * 100
-
-score = local_share + community_giving_intensity + community_grievance_channel - community_complaints`,
+  // Input names match the canonical identifiers consumed by the scored
+  // metrics (total_employees, revenue_eur, balance_sheet_eur, country) —
+  // so the registry's `factSource` declaration on B1 picks them up
+  // verbatim and the scored formulas see them as if they were local
+  // inputs, without ever holding a duplicate value.
+  formula: `report = reports_comprehensive, reporting_year, legal_form, nace_code, balance_sheet_eur, revenue_eur, total_employees, country, report_consolidated, has_certifications, has_omissions`,
+  // Site list, subsidiaries and certifications used to live in this
+  // narrative as free-form paragraphs; they're now structured under
+  // `tables` below, which leaves the narrative free for the things
+  // that genuinely don't fit a row (classified omissions, forward-
+  // looking notes the undertaking wants to surface alongside the
+  // identification data).
+  narrative:
+    "Classified or sensitive omissions: none.\n\nFuture certifications: ISO 14001 is planned within 24 months — once awarded it will be added to the Certifications & labels table above.",
   values: {
-    total_employees: 50,
-    local_employees: 35,
-    community_investments_eur: 5000,
+    reports_comprehensive: true,
+    reporting_year: 2024,
+    legal_form: "S.r.l.",
+    nace_code: "C25 — Manufacture of fabricated metal products",
+    balance_sheet_eur: 2200000,
     revenue_eur: 1500000,
-    community_grievance_channel: false,
-    community_complaints: 0,
+    total_employees: 50,
+    country: "Italy",
+    report_consolidated: false,
+    has_certifications: false,
+    has_omissions: false,
   },
   weights: {},
-  // - local_share [0, 1]: identity. 100% local hires = strongest
-  //   community embedding; no penalty for non-local because remote
-  //   work / commuting is normal.
-  // - community_giving_intensity [0, 1] % of revenue: 1% of
-  //   revenue donated locally is generous for an SME (Italian
-  //   industrial SMEs typically donate 0.1–0.3%).
-  // - community_grievance_channel [0, 1]: identity.
-  // - community_complaints [0, 3]: 0 = clean, 3 = chronic friction
-  //   with the neighbourhood.
-  ranges: {
-    local_share: { min: 0, max: 1 },
-    community_giving_intensity: { min: 0, max: 1 },
-    community_grievance_channel: { min: 0, max: 1 },
-    community_complaints: { min: 0, max: 3 },
+  ranges: {},
+  // Structured B1 tables (schemas declared in `lib/guided/tables.ts`).
+  // Sites is pre-populated with the registered office for the SME
+  // profile; subsidiaries and certifications start empty (the seed
+  // company is not consolidated and holds no certifications today),
+  // matching the boolean flags above.
+  tables: {
+    sites: [
+      {
+        label: "Registered office & production site",
+        address: "Via Esempio 1",
+        postal_code: "20100",
+        city: "Milano",
+        country: "Italy",
+        coordinates: "45.46420, 9.19000",
+      },
+    ],
+    subsidiaries: [],
+    certifications: [],
   },
 };
 
-// ESRS S4 — consumers and end-users. For B2B-only operations this
-// is typically not material; if assessed, the meaningful dimensions
-// are complaint rate, product safety incidents, and the existence of
-// a privacy/GDPR programme.
-const CONSUMERS_END_USERS_SEED: MetricConfig = {
-  isMaterial: false,
-  notMaterialReason:
-    "Not material: B2B-only sales, no direct relationship with end-users; product-safety obligations handled at the customer-contract level.",
+// VSME B2 — practices, policies and future initiatives for the
+// transition to a more sustainable economy. Disclosure entry; the
+// editor captures the four maturity flags (practices / policies /
+// initiatives / targets) as booleans, plus public-availability of the
+// policies. The descriptive content for each — which is genuinely
+// multi-paragraph — lives in the narrative textarea rather than being
+// crammed into single-line string inputs.
+const SUSTAINABILITY_POLICIES_SEED: MetricConfig = {
+  isMaterial: true,
   inputs: [
     {
-      name: "customers_count",
-      type: "number",
-      label: "Active customers (year)",
-    },
-    {
-      name: "complaints_received",
-      type: "number",
-      label: "Customer complaints received (year)",
-    },
-    {
-      name: "safety_incidents",
-      type: "number",
-      label: "Product-safety incidents / recalls (year)",
-    },
-    {
-      name: "privacy_program",
+      name: "has_practices",
       type: "boolean",
-      label: "Formal privacy / GDPR programme beyond statutory minimum",
+      label: "Specific sustainability practices in place",
+    },
+    {
+      name: "has_policies",
+      type: "boolean",
+      label: "Sustainability policies in force",
+    },
+    {
+      name: "policies_publicly_available",
+      type: "boolean",
+      label: "Policies are publicly available",
+    },
+    {
+      name: "has_future_initiatives",
+      type: "boolean",
+      label: "Forward-looking initiatives planned",
+    },
+    {
+      name: "has_targets",
+      type: "boolean",
+      label: "Targets in place to monitor implementation",
     },
   ],
-  formula: `complaint_intensity = complaints_received / customers_count * 100
-
-score = privacy_program - complaint_intensity - safety_incidents`,
+  formula: `report = has_practices, has_policies, policies_publicly_available, has_future_initiatives, has_targets`,
+  narrative:
+    "Practices: LED relamping of the production hall (2024), separate waste collection across the shop floor, Guarantee-of-Origin electricity supply, supplier code of conduct under draft.\n\nPolicies: a consolidated sustainability policy is in preparation; current practices are documented in internal procedures only and not yet publicly available.\n\nFuture initiatives: adoption of a written sustainability policy, ISO 14001 certification, and a formal climate transition plan within 24 months.\n\nTargets (working): −30% Scope 1+2 emissions vs 2022 by 2030; 100% renewable electricity by 2026.\n\nAccountability: the Operations Director is the most senior figure accountable for implementation (C2 enrichment).",
   values: {
-    customers_count: 80,
-    complaints_received: 3,
-    safety_incidents: 0,
-    privacy_program: false,
+    has_practices: true,
+    has_policies: false,
+    policies_publicly_available: false,
+    has_future_initiatives: true,
+    has_targets: false,
   },
   weights: {},
-  // - privacy_program [0, 1]: identity.
-  // - complaint_intensity [0, 5] % of customers: 5% complaint rate
-  //   is a structural problem; 0 is a clean year.
-  // - safety_incidents [0, 3]: a single incident is a serious
-  //   signal in a B2B context; 3 is a pattern.
-  ranges: {
-    privacy_program: { min: 0, max: 1 },
-    complaint_intensity: { min: 0, max: 5 },
-    safety_incidents: { min: 0, max: 3 },
+  ranges: {},
+};
+
+// VSME C1 — business model and sustainability-related strategy
+// elements. Disclosure entry: the four narrative dimensions (products,
+// markets, relationships, sustainability links) live in the narrative
+// textarea where paragraph breaks survive; only the single yes/no flag
+// "strategy documented" surfaces as a structured input.
+const BUSINESS_STRATEGY_SEED: MetricConfig = {
+  isMaterial: true,
+  inputs: [
+    {
+      name: "strategy_documented",
+      type: "boolean",
+      label: "Strategy documented in writing",
+    },
+  ],
+  formula: `report = strategy_documented`,
+  narrative:
+    "Products & services: fabricated metal components for automotive and industrial-equipment OEMs (laser cutting, bending, light welding, surface finishing).\n\nMarkets: B2B sales, ~70% Italy and ~30% EU (DE, FR, ES). Primarily tier-2 suppliers to OEMs.\n\nKey relationships: top 10 customers account for ~80% of revenue; main suppliers are EU steel service centres and surface-finishing subcontractors.\n\nSustainability links to strategy: decarbonisation of the production process and supplier-due-diligence readiness are positioned as conditions for retaining large OEM customers (their own CSRD reporting cascades requirements down the chain).",
+  values: {
+    strategy_documented: false,
   },
+  weights: {},
+  ranges: {},
 };
 
 // Build the factory state at call time (not as a frozen module-level
@@ -1351,29 +1949,35 @@ export function defaultMetricsState(): MetricsState {
   // shell with no inputs/formula, ready for the user to fill in (or
   // for us to add a domain-specific seed in a future commit).
   const SEEDS: Record<string, MetricConfig> = {
+    // VSME Basic — Environmental
     "environmental/energy-consumption": ENERGY_CONSUMPTION_SEED,
     "environmental/co2-emissions": CO2_EMISSIONS_SEED,
     "environmental/water-usage": WATER_USAGE_SEED,
     "environmental/waste-management": WASTE_MANAGEMENT_SEED,
-    "social/human-resources": HUMAN_RESOURCES_SEED,
-    "social/inclusivity": INCLUSIVITY_SEED,
-    "social/health-and-safety": HEALTH_AND_SAFETY_SEED,
-    "governance/cda": CDA_SEED,
-    "governance/ethics-and-compliance": ETHICS_AND_COMPLIANCE_SEED,
-    "governance/supply-chain": SUPPLY_CHAIN_SEED,
-    // ESRS topics the SME profile defaults to "not material". Each
-    // ships with a *full* editor body — inputs, formula, ranges,
-    // values — so the user who flips the materiality toggle on lands
-    // on a populated assessment instead of a blank form. Until then
-    // they surface only in Reporting CSRD's "Topics not assessed"
-    // section with the reason from the seed.
     "environmental/pollution": POLLUTION_SEED,
     "environmental/biodiversity": BIODIVERSITY_SEED,
-    "social/value-chain-workers": VALUE_CHAIN_WORKERS_SEED,
-    "social/affected-communities": AFFECTED_COMMUNITIES_SEED,
-    "social/consumers-end-users": CONSUMERS_END_USERS_SEED,
+    // VSME Comprehensive — Environmental
+    "environmental/ghg-targets": GHG_TARGETS_SEED,
+    "environmental/climate-risks": CLIMATE_RISKS_SEED,
+    // VSME Basic — Social
+    "social/human-resources": HUMAN_RESOURCES_SEED,
+    "social/health-and-safety": HEALTH_AND_SAFETY_SEED,
+    "social/pay-and-training": PAY_AND_TRAINING_SEED,
+    // VSME Comprehensive — Social
+    "social/inclusivity": INCLUSIVITY_SEED,
+    "social/human-rights-policies": HUMAN_RIGHTS_POLICIES_SEED,
+    "social/human-rights-incidents": HUMAN_RIGHTS_INCIDENTS_SEED,
+    // VSME Basic — Governance
+    "governance/ethics-and-compliance": ETHICS_AND_COMPLIANCE_SEED,
+    // VSME Comprehensive — Governance
+    "governance/cda": CDA_SEED,
+    "governance/controversial-sectors": CONTROVERSIAL_SECTORS_SEED,
+    // VSME General-information disclosures (B1, B2, C1)
+    "general/company-profile": COMPANY_PROFILE_SEED,
+    "general/sustainability-policies": SUSTAINABILITY_POLICIES_SEED,
+    "general/business-strategy": BUSINESS_STRATEGY_SEED,
   };
-  for (const m of SCORED_METRICS) {
+  for (const m of INFORMATION_METRICS) {
     const seed = SEEDS[m.id];
     byId[m.id] = structuredClone(seed ?? EMPTY_CONFIG);
   }
@@ -1415,39 +2019,6 @@ const slice = createSlice({
       delete m.values[name];
     },
 
-    updateInput: (
-      state,
-      action: PayloadAction<{
-        metricId: string;
-        name: string;
-        patch: Partial<InputDefinition>;
-      }>,
-    ) => {
-      const { metricId, name, patch } = action.payload;
-      const m = state.byId[metricId];
-      if (!m) return;
-      const idx = m.inputs.findIndex((i) => i.name === name);
-      if (idx < 0) return;
-      // Renaming: the new name must still be unique within the metric. If
-      // it isn't, the rename silently fails — UI catches this earlier.
-      if (patch.name !== undefined && patch.name !== name) {
-        if (m.inputs.some((i) => i.name === patch.name)) return;
-        // Move the value to the new key; the old key would otherwise
-        // dangle in `values` and pollute the formula's scope as an
-        // identifier the user can no longer see in the editor.
-        m.values[patch.name] = m.values[name];
-        delete m.values[name];
-      }
-      const next = { ...m.inputs[idx], ...patch };
-      // Type changed: re-seed the value to its new type's default rather
-      // than coerce. Coercing "0" → false → 0 chains nonsense; a clean
-      // reset is more predictable.
-      if (patch.type !== undefined && patch.type !== m.inputs[idx].type) {
-        m.values[next.name] = defaultValueFor(next.type);
-      }
-      m.inputs[idx] = next;
-    },
-
     setInputValue: (
       state,
       action: PayloadAction<{ metricId: string; name: string; value: Value }>,
@@ -1458,6 +2029,23 @@ const slice = createSlice({
       const def = m.inputs.find((i) => i.name === name);
       if (!def) return;
       if (!valueMatchesType(value, def.type)) return;
+      // Numeric clamp for inputs flagged `nonNegative`. Clamps
+      // rather than rejects so a user mid-edit (e.g. having just
+      // typed "-" before the rest of the digits) sees the field
+      // settle at 0 instead of silently dropping the keystroke.
+      // The native `<input type="number">` already declines most
+      // negative entries on its own, but a manual edit or a paste
+      // can still slip a negative through — the slice is the
+      // last line of defence.
+      if (
+        def.type === "number" &&
+        def.nonNegative === true &&
+        typeof value === "number" &&
+        value < 0
+      ) {
+        m.values[name] = 0;
+        return;
+      }
       m.values[name] = value;
     },
 
@@ -1546,13 +2134,122 @@ const slice = createSlice({
       // dormant reason that resurfaces on the next toggle.
       if (!m.isMaterial) m.notMaterialReason = reason;
     },
+
+    setNarrative: (
+      state,
+      action: PayloadAction<{ metricId: string; narrative: string }>,
+    ) => {
+      const { metricId, narrative } = action.payload;
+      const m = state.byId[metricId];
+      if (!m) return;
+      m.narrative = narrative;
+    },
+
+    // Append a supporting document to the metric-level `documents`
+    // list. The caller has already put the bytes in IndexedDB by the
+    // time this fires; this reducer only records the FileRef.
+    addDocument: (
+      state,
+      action: PayloadAction<{ metricId: string; document: FileRef }>,
+    ) => {
+      const { metricId, document } = action.payload;
+      const m = state.byId[metricId];
+      if (!m) return;
+      if (!m.documents) m.documents = [];
+      // Defensive: if the same id is added twice (shouldn't happen, the
+      // UI generates fresh ids), keep a single entry. Match by id, not
+      // by name, since the user may upload two files with the same
+      // filename on purpose.
+      if (m.documents.some((d) => d.id === document.id)) return;
+      m.documents.push(document);
+    },
+
+    // Remove a supporting document from the metric-level list. The
+    // caller is responsible for deleting the bytes from IndexedDB
+    // before (or after) dispatching — this reducer only touches the
+    // metadata.
+    removeDocument: (
+      state,
+      action: PayloadAction<{ metricId: string; documentId: string }>,
+    ) => {
+      const { metricId, documentId } = action.payload;
+      const m = state.byId[metricId];
+      if (!m || !m.documents) return;
+      m.documents = m.documents.filter((d) => d.id !== documentId);
+    },
+
+    // Append a new row to a structured table. The caller passes a
+    // pre-built row matching the table's schema (the UI uses
+    // `defaultTableRow(schema)` from `lib/guided/tables` to do this);
+    // the slice intentionally stays schema-agnostic so it doesn't
+    // need to import UI-layer code. Persistence reconciles each row
+    // against the declared schema on load, so an out-of-band caller
+    // that passes a malformed row gets corrected at the next reload.
+    addTableRow: (
+      state,
+      action: PayloadAction<{
+        metricId: string;
+        table: string;
+        row: Record<string, Value>;
+      }>,
+    ) => {
+      const { metricId, table, row } = action.payload;
+      const m = state.byId[metricId];
+      if (!m) return;
+      if (!m.tables) m.tables = {};
+      if (!m.tables[table]) m.tables[table] = [];
+      m.tables[table].push(row);
+    },
+
+    // Remove the row at `index` from a structured table. Out-of-range
+    // indices are no-ops — defends against a stale UI dispatching
+    // after a concurrent delete (e.g. two windows on the same data).
+    removeTableRow: (
+      state,
+      action: PayloadAction<{
+        metricId: string;
+        table: string;
+        index: number;
+      }>,
+    ) => {
+      const { metricId, table, index } = action.payload;
+      const m = state.byId[metricId];
+      if (!m?.tables?.[table]) return;
+      const rows = m.tables[table];
+      if (index < 0 || index >= rows.length) return;
+      rows.splice(index, 1);
+    },
+
+    // Update a single cell. Like `setInputValue` (its scalar
+    // counterpart) it takes the column type implicitly through the
+    // caller — the UI knows the schema and only emits values matching
+    // the column type. A malformed value still lands in the row;
+    // persistence's `reconcileTables` rejects type mismatches on the
+    // next load, so the worst-case is a single bad cell in the
+    // current session.
+    setTableCell: (
+      state,
+      action: PayloadAction<{
+        metricId: string;
+        table: string;
+        index: number;
+        column: string;
+        value: Value;
+      }>,
+    ) => {
+      const { metricId, table, index, column, value } = action.payload;
+      const m = state.byId[metricId];
+      if (!m?.tables?.[table]) return;
+      const row = m.tables[table][index];
+      if (!row) return;
+      row[column] = value;
+    },
   },
 });
 
 export const {
   addInput,
   removeInput,
-  updateInput,
   setInputValue,
   setFormula,
   setVarWeight,
@@ -1560,5 +2257,11 @@ export const {
   resetMetric,
   setMaterial,
   setNotMaterialReason,
+  setNarrative,
+  addDocument,
+  removeDocument,
+  addTableRow,
+  removeTableRow,
+  setTableCell,
 } = slice.actions;
 export default slice.reducer;

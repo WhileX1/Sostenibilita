@@ -83,7 +83,16 @@ const STORAGE_KEY = "sostenibilita:state";
 // and below) get the seed tables transparently — `tables` is
 // undefined on load and `reconcileTables` falls back to the factory
 // seed for any schema the metric declares.
-const SCHEMA_VERSION = 7;
+//
+// v8: Energy Consumption metric reshaped from a single
+// `kwh_total + kwh_renewable` pair to the four-cell VSME §29 grid
+// (electricity × fuels × renewable × non-renewable). Migration in
+// `migrateEnergyConsumptionInputs` rewrites inputs and formula on
+// older blobs and distributes the persisted totals into the
+// electricity row — fuels default to 0 because the legacy shape
+// didn't separate them. The VSME §29 disclosure table then renders
+// real numbers instead of zeros for users who upgrade in place.
+const SCHEMA_VERSION = 8;
 
 // Map of old → new input names for the Company Profile metric. Used
 // to relabel the persisted `inputs`/`values` for v3 blobs as they
@@ -398,6 +407,13 @@ function sanitize(state: PersistedState): PersistedState {
       if (m.id === "general/company-profile") {
         migrateCompanyProfileInputs(persisted);
       }
+      // v7 → v8: Energy Consumption gained the four-cell VSME §29
+      // grid. Shape-detection inside the migration short-circuits
+      // when the new fields are already in place, so this is a
+      // safe no-op on freshly-seeded configs.
+      if (m.id === "environmental/energy-consumption") {
+        migrateEnergyConsumptionInputs(persisted);
+      }
       // v6: every metric (scored AND disclosure) lifts legacy
       // per-input attachments into the unified `documents` list.
       // Previous versions ran this only for disclosures; widening
@@ -513,6 +529,7 @@ const KNOWN_SCHEMA_VERSIONS: ReadonlySet<number> = new Set([
   4,
   5,
   6,
+  7,
   SCHEMA_VERSION,
 ]);
 
@@ -534,6 +551,102 @@ function migrateCompanyProfileInputs(c: MetricConfig): void {
       delete c.values[oldName];
     }
   }
+}
+
+// v7 → v8: reshape Energy Consumption from the legacy
+// `kwh_total + kwh_renewable` input pair to the four-cell VSME §29
+// grid. The legacy shape carried only the electricity-equivalent
+// total; the migration distributes that total into the renewable /
+// non-renewable electricity cells (renewable = kwh_renewable,
+// non-renewable = kwh_total − kwh_renewable) and leaves both fuel
+// cells at 0. That isn't physically right for an undertaking that
+// burnt gas on site — the user has to enter the breakdown manually
+// — but it at least makes the §29 disclosure render real numbers
+// instead of zeros, and preserves the metric's score (which reads
+// `kwh_total`, `renewable_total`, and `iso_50001`, all unchanged
+// across the two shapes).
+//
+// Detection is shape-based, not version-based: if either legacy
+// input (`kwh_total`, `kwh_renewable`) is present on the metric and
+// none of the new four cells are, we migrate. That way a v7 blob
+// that pre-dates the rename (silent, no version bump on the seed
+// change) is caught even though its envelope still reads v7.
+// Idempotent — re-running on an already-migrated config is a no-op
+// because the legacy inputs are gone and the new ones present.
+function migrateEnergyConsumptionInputs(c: MetricConfig): void {
+  const names = new Set(c.inputs.map((i) => i.name));
+  const hasLegacy = names.has("kwh_total") || names.has("kwh_renewable");
+  const hasNew =
+    names.has("electricity_renewable_kwh") ||
+    names.has("electricity_non_renewable_kwh") ||
+    names.has("fuels_renewable_kwh") ||
+    names.has("fuels_non_renewable_kwh");
+  if (!hasLegacy || hasNew) return;
+  const kwhTotal =
+    typeof c.values.kwh_total === "number" ? c.values.kwh_total : 0;
+  const kwhRenewable =
+    typeof c.values.kwh_renewable === "number" ? c.values.kwh_renewable : 0;
+  const electricityNonRenewable = Math.max(0, kwhTotal - kwhRenewable);
+  // Rebuild inputs in seed order so the editor lays them out the
+  // same way a fresh assessment does. Inputs that aren't part of
+  // the §29 rename (`kwh_previous`, `iso_50001`) are preserved with
+  // their persisted definitions to keep any user-edited label /
+  // flags intact.
+  const preserved = c.inputs.filter(
+    (i) => i.name !== "kwh_total" && i.name !== "kwh_renewable",
+  );
+  c.inputs = [
+    {
+      name: "electricity_renewable_kwh",
+      type: "number",
+      label: "Electricity — renewable (kWh/year)",
+      nonNegative: true,
+    },
+    {
+      name: "electricity_non_renewable_kwh",
+      type: "number",
+      label: "Electricity — non-renewable (kWh/year)",
+      nonNegative: true,
+    },
+    {
+      name: "fuels_renewable_kwh",
+      type: "number",
+      label: "Fuels — renewable (kWh/year)",
+      nonNegative: true,
+    },
+    {
+      name: "fuels_non_renewable_kwh",
+      type: "number",
+      label: "Fuels — non-renewable (kWh/year)",
+      nonNegative: true,
+    },
+    ...preserved,
+  ];
+  c.values = {
+    ...c.values,
+    electricity_renewable_kwh: kwhRenewable,
+    electricity_non_renewable_kwh: electricityNonRenewable,
+    fuels_renewable_kwh: 0,
+    fuels_non_renewable_kwh: 0,
+  };
+  delete c.values.kwh_total;
+  delete c.values.kwh_renewable;
+  // Rewrite the formula to the new shape too — the persisted
+  // formula still says `renewable_share = kwh_renewable / kwh_total`,
+  // which would compile against the new inputs (those names are
+  // computed intermediates now) but would lose the §29 disclosure
+  // figures the report renders from `report = …`. Seed text kept
+  // in sync with `ENERGY_CONSUMPTION_SEED.formula`.
+  c.formula = `electricity_total = electricity_renewable_kwh + electricity_non_renewable_kwh
+fuels_total = fuels_renewable_kwh + fuels_non_renewable_kwh
+kwh_total = electricity_total + fuels_total
+renewable_total = electricity_renewable_kwh + fuels_renewable_kwh
+renewable_share = renewable_total / kwh_total
+reduction = (kwh_previous - kwh_total) / kwh_previous
+energy_intensity = kwh_total / revenue_eur
+
+score = renewable_share + reduction + iso_50001 - energy_intensity
+report = electricity_renewable_kwh, electricity_non_renewable_kwh, fuels_renewable_kwh, fuels_non_renewable_kwh, electricity_total, fuels_total, kwh_total, renewable_share, energy_intensity, iso_50001`;
 }
 
 // v5 → v6: lift per-input attachments off every metric and into the

@@ -158,9 +158,11 @@ interface MetricsState {
 // the per-component ranges below — no `* 100` rescaling in the
 // formula because the range does that work.
 //
-// Variables — the numeric ones are the score components; the boolean
-// one(s) are surfaced in report = … as disclosure figures, not scored
-// (a yes/no flag has no meaningful 0–100 judgement range):
+// Variables — every entry contributes to the score with equal slider
+// weight by default. Numeric ones land on their calibrated 0..100
+// judgement range; booleans collapse the 0..1 endpoint pair, so `true`
+// maps to 100% and `false` to 0% — that's the binary "have the lever /
+// not" signal the narrative refers to.
 // - `renewable_share`  — fraction of consumed energy from renewable
 //                        sources. Higher is better.
 // - `reduction`        — year-over-year reduction in absolute kWh.
@@ -177,18 +179,21 @@ interface MetricsState {
 //
 // Seed values represent an SME that's started its energy transition
 // (30% renewables, 7% YoY reduction, decent intensity) but hasn't
-// gone for the ISO 50001 cert — left unchecked as the headline
-// disclosure gap. With midpoint weights the rating works out to
-// roughly 55 / 100.
+// gone for the ISO 50001 cert — the missing certification is the
+// single biggest score drag and the narrative's "main improvement
+// lever". With midpoint weights the rating works out to roughly
+// 42 / 100.
 // Seed for CO₂ Emissions — calibrated for the same Italian SME profile
 // as the energy seed (~200 MWh/year, ~1.5M€ revenue, light
 // manufacturing). The formula again computes components on their
 // natural scale and lets the per-component ranges do the "what's good"
 // judgement work.
 //
-// Variables — the numeric ones are the score components; the boolean
-// one(s) are surfaced in report = … as disclosure figures, not scored
-// (a yes/no flag has no meaningful 0–100 judgement range):
+// Variables — every entry contributes to the score with equal slider
+// weight by default. Numeric ones land on their calibrated 0..100
+// judgement range; booleans collapse the 0..1 endpoint pair, so `true`
+// maps to 100% and `false` to 0% — that's the binary "have the lever /
+// not" signal the narrative refers to.
 // - `reduction`         — year-over-year reduction in absolute tCO₂
 //                          (Scope 1 + 2). Higher is better; an
 //                          increase clamps to 0.
@@ -206,8 +211,9 @@ interface MetricsState {
 // fleet) and Scope 2 ≈ 40 tCO₂ (location-based, ~200 MWh × 0.2
 // kgCO₂/kWh after the energy seed's renewable share), down 14% from
 // last year, no SBTi commitment yet. With midpoint weights this lands
-// around 89/100 — the strong YoY reduction and decent intensity carry
-// the score now that the unmet SBTi flag is disclosed, not scored.
+// around 59/100 — the strong YoY reduction and decent intensity hold
+// up the score; the unmet SBTi flag contributes a 0-pt component
+// that pulls the average down.
 const CO2_EMISSIONS_SEED: MetricConfig = {
   isMaterial: true,
   inputs: [
@@ -240,7 +246,7 @@ const CO2_EMISSIONS_SEED: MetricConfig = {
 reduction = (tco2_previous - total_emissions) / tco2_previous
 carbon_intensity = total_emissions * 1000 / revenue_eur
 
-score = reduction - carbon_intensity
+score = reduction + sbti_validated - carbon_intensity
 report = total_emissions, scope1_tco2, scope2_tco2, carbon_intensity, sbti_validated`,
   narrative:
     "Scope 1 covers natural-gas heating and the company fleet; Scope 2 is location-based, derived from metered electricity. Total emissions fell ~14% year-on-year, mainly through the higher renewable electricity share. No SBTi-validated reduction target has been set yet — formalising one is the next planned step.",
@@ -272,9 +278,11 @@ report = total_emissions, scope1_tco2, scope2_tco2, carbon_intensity, sbti_valid
 // their natural scale; the per-component ranges encode the "what
 // counts as good" judgement.
 //
-// Variables — the numeric ones are the score components; the boolean
-// one(s) are surfaced in report = … as disclosure figures, not scored
-// (a yes/no flag has no meaningful 0–100 judgement range):
+// Variables — every entry contributes to the score with equal slider
+// weight by default. Numeric ones land on their calibrated 0..100
+// judgement range; booleans collapse the 0..1 endpoint pair, so `true`
+// maps to 100% and `false` to 0% — that's the binary "have the lever /
+// not" signal the narrative refers to.
 // - `recycle_share`           — fraction of water demand met by
 //                                recycled / reused water. Higher is
 //                                better.
@@ -297,7 +305,8 @@ report = total_emissions, scope1_tco2, scope2_tco2, carbon_intensity, sbti_valid
 // m³/day for cleaning, sanitary, light process water), 10% recycled
 // (the floor most SMEs achieve without a dedicated water system),
 // 9% YoY reduction, no formal water management plan. With midpoint
-// weights this lands around 59/100.
+// weights this lands around 44/100 — the missing plan contributes a
+// 0-pt component, as the narrative anticipates.
 const WATER_USAGE_SEED: MetricConfig = {
   isMaterial: true,
   inputs: [
@@ -361,7 +370,7 @@ reduction = (m3_previous - m3_total) / m3_previous
 water_intensity = m3_total * 1000 / revenue_eur
 water_consumption = m3_total - m3_discharge
 
-score = recycle_share + reduction - water_intensity
+score = recycle_share + reduction + water_management_plan - water_intensity
 report = m3_total, m3_recycled, m3_high_water_stress, m3_discharge, water_consumption, recycle_share, water_intensity, water_management_plan`,
   narrative:
     "Water is withdrawn from the municipal network for sanitary use, cleaning, and light process needs. Around 10% is reused after basic treatment; withdrawal fell ~9% year-on-year following leak repairs. The Milan production site is not classified as a high water-stress area by the Aqueduct Water Risk Atlas, so the §35 high-stress withdrawal is zero. About 90% of withdrawn water is discharged back to the municipal network after use; the residual ~10% is the share retained or evaporated in cleaning operations (the §36 water-consumption figure). A formal water management plan has not yet been adopted.",
@@ -399,9 +408,11 @@ report = m3_total, m3_recycled, m3_high_water_stress, m3_discharge, water_consum
 // circular economy) indicators expressed on their natural scale; the
 // per-component ranges encode the "what counts as good" judgement.
 //
-// Variables — the numeric ones are the score components; the boolean
-// one(s) are surfaced in report = … as disclosure figures, not scored
-// (a yes/no flag has no meaningful 0–100 judgement range):
+// Variables — every entry contributes to the score with equal slider
+// weight by default. Numeric ones land on their calibrated 0..100
+// judgement range; booleans collapse the 0..1 endpoint pair, so `true`
+// maps to 100% and `false` to 0% — that's the binary "have the lever /
+// not" signal the narrative refers to.
 // - `recycle_share`     — fraction of waste diverted from disposal
 //                          (recycled, reused, recovered). Higher is
 //                          better. The headline circular-economy metric.
@@ -425,9 +436,9 @@ report = m3_total, m3_recycled, m3_high_water_stress, m3_discharge, water_consum
 // already covers paper/plastic/glass; 60% reflects that baseline plus
 // some shop-floor sorting), 4% hazardous (light manufacturing has
 // some chemicals/oils but isn't a heavy emitter), 7% YoY reduction,
-// no ISO 14001. With midpoint weights this lands around 73/100 — a
-// solid circular-economy profile; the small hazardous-waste fraction
-// is the main scored drag, and the missing ISO 14001 is disclosed.
+// no ISO 14001. With midpoint weights this lands around 59/100 — a
+// solid circular-economy profile dragged down by the small hazardous
+// fraction and the missing ISO 14001 (the narrative's "main lever").
 const WASTE_MANAGEMENT_SEED: MetricConfig = {
   isMaterial: true,
   inputs: [
@@ -482,7 +493,7 @@ hazardous_share = t_hazardous / t_total
 reduction = (t_previous - t_total) / t_previous
 waste_intensity = t_total * 1000 / revenue_eur
 
-score = recycle_share + reduction - hazardous_share - waste_intensity
+score = recycle_share + reduction + iso_14001 - hazardous_share - waste_intensity
 report = t_total, t_non_hazardous, t_hazardous, t_recycled, t_reused, t_diverted, recycle_share, iso_14001`,
   narrative:
     "Waste figures are taken from the waste-transfer registers (registro di carico e scarico / FIR). About 60% is diverted from disposal through municipal and shop-floor separate collection — most of it via recycling streams (paper, plastic, metal scrap), a smaller share via reuse loops (wooden pallets returned to suppliers). The hazardous fraction is limited to oils and solvents. ISO 14001 certification is the main lever to formalise current practices.\n\nMaterial mass-flow (VSME §38(c), required for manufacturing): the production process consumes steel sheet (~120 t/year input), packaging cardboard (~5 t/year), and lubricants (~0.5 t/year). A structured material-flow table is planned for a future release; for now this figure lives in the narrative.",
@@ -526,9 +537,11 @@ report = t_total, t_non_hazardous, t_hazardous, t_recycled, t_reused, t_diverted
 // in the sibling `social/inclusivity` metric so the two pages don't
 // double-count the same component.
 //
-// Variables — the numeric ones are the score components; the boolean
-// one(s) are surfaced in report = … as disclosure figures, not scored
-// (a yes/no flag has no meaningful 0–100 judgement range):
+// Variables — every entry contributes to the score with equal slider
+// weight by default. Numeric ones land on their calibrated 0..100
+// judgement range; booleans collapse the 0..1 endpoint pair, so `true`
+// maps to 100% and `false` to 0% — that's the binary "have the lever /
+// not" signal the narrative refers to.
 // - `training_intensity`  — average training hours per employee per
 //                            year. Higher is better.
 // - `permanent_share`     — fraction of headcount on permanent
@@ -549,8 +562,9 @@ report = t_total, t_non_hazardous, t_hazardous, t_recycled, t_reused, t_diverted
 // SME average of ~10–15 h, below the "investing-in-people" mark of
 // 30+), 42 permanent contracts (84% — typical IT manufacturing
 // share), no formal welfare programme. With midpoint weights this
-// lands around 61/100 — training volume is the main scored lever; the
-// missing welfare programme is disclosed, not scored.
+// lands around 46/100 — the permanent-contract share and turnover
+// rate carry the score; the missing welfare programme contributes a
+// 0-pt component, the narrative's "main planned improvement".
 const HUMAN_RESOURCES_SEED: MetricConfig = {
   isMaterial: true,
   inputs: [
@@ -585,7 +599,7 @@ const HUMAN_RESOURCES_SEED: MetricConfig = {
 training_intensity = training_hours_total / total_employees
 permanent_share = permanent_contracts / total_employees
 
-score = training_intensity + permanent_share - turnover_rate
+score = training_intensity + permanent_share + welfare_program - turnover_rate
 report = total_employees, permanent_contracts, training_hours_total, turnover_rate, welfare_program`,
   narrative:
     "Headcount and contract data come from the payroll system; training hours are logged per course by HR. 84% of staff hold permanent contracts and voluntary turnover sits at ~10%, in line with the sector. A structured welfare programme has not yet been introduced and is the main planned improvement.",
@@ -619,9 +633,11 @@ report = total_employees, permanent_contracts, training_hours_total, turnover_ra
 // light manufacturing, historically male-dominated sector). GRI 405
 // (Diversity & Equal Opportunity) / ESRS S1-9, S1-16 indicators.
 //
-// Variables — the numeric ones are the score components; the boolean
-// one(s) are surfaced in report = … as disclosure figures, not scored
-// (a yes/no flag has no meaningful 0–100 judgement range):
+// Variables — every entry contributes to the score with equal slider
+// weight by default. Numeric ones land on their calibrated 0..100
+// judgement range; booleans collapse the 0..1 endpoint pair, so `true`
+// maps to 100% and `false` to 0% — that's the binary "have the lever /
+// not" signal the narrative refers to.
 // - `women_share`             — fraction of women in total headcount.
 //                                Higher is better.
 // - `women_leadership_share`  — fraction of women in leadership
@@ -652,9 +668,10 @@ report = total_employees, permanent_contracts, training_hours_total, turnover_ra
 // 2 employees with disabilities (4% — borderline-compliant for the
 // 36–50 bracket, would fail the 7% mandate above 50), 8% gender pay
 // gap (around the Italian manufacturing median), no formal inclusion
-// policy. With midpoint weights this lands around 54/100 — leadership
-// representation is the main scored lever; the missing inclusion
-// policy is disclosed, not scored.
+// policy. With midpoint weights this lands around 43/100 — workforce
+// composition and pay-gap carry the score; leadership representation
+// and the missing inclusion policy are the two biggest improvement
+// levers, both visible as low-scoring components.
 const INCLUSIVITY_SEED: MetricConfig = {
   isMaterial: true,
   inputs: [
@@ -698,7 +715,7 @@ const INCLUSIVITY_SEED: MetricConfig = {
 women_leadership_share = women_leadership / leadership_count
 disability_share = disabled_employees / total_employees
 
-score = women_share + women_leadership_share + disability_share - gender_pay_gap
+score = women_share + women_leadership_share + disability_share + inclusive_policy - gender_pay_gap
 report = women_share, women_leadership_share, disability_share, gender_pay_gap, inclusive_policy`,
   narrative:
     "Women make up 30% of the workforce but only 20% of leadership roles, reflecting the historically male-dominated manufacturing sector. The adjusted gender pay gap (~8%) is computed across comparable roles. No formal inclusion policy is in place yet, and disability employment is below the Legge 68/99 quota that applies above 50 employees.",
@@ -740,9 +757,11 @@ report = women_share, women_leadership_share, disability_share, gender_pay_gap, 
 // risk assessment, RLS — Rappresentante dei Lavoratori per la
 // Sicurezza).
 //
-// Variables — the numeric ones are the score components; the boolean
-// one(s) are surfaced in report = … as disclosure figures, not scored
-// (a yes/no flag has no meaningful 0–100 judgement range):
+// Variables — every entry contributes to the score with equal slider
+// weight by default. Numeric ones land on their calibrated 0..100
+// judgement range; booleans collapse the 0..1 endpoint pair, so `true`
+// maps to 100% and `false` to 0% — that's the binary "have the lever /
+// not" signal the narrative refers to.
 // - `incident_rate`              — recordable incidents per million
 //                                   hours worked (LTIFR — the EU
 //                                   convention; multiply by 1e6 in
@@ -769,8 +788,9 @@ report = women_share, women_leadership_share, disability_share, gender_pay_gap, 
 // Italian light manufacturing), 30 lost days, 600 hours of safety
 // training (12 h/employee — above the 8 h mandatory minimum for
 // medium-risk roles), no ISO 45001. With midpoint weights this
-// lands around 59/100 — held back by the average incident rate; the
-// missing ISO 45001 is disclosed, not scored.
+// lands around 45/100 — held back by the average incident rate and
+// the missing ISO 45001 (the narrative's "main lever to strengthen
+// the management system").
 const HEALTH_AND_SAFETY_SEED: MetricConfig = {
   isMaterial: true,
   inputs: [
@@ -809,7 +829,7 @@ const HEALTH_AND_SAFETY_SEED: MetricConfig = {
 lost_day_intensity = lost_days / total_employees
 safety_training_intensity = safety_training_hours / total_employees
 
-score = safety_training_intensity - incident_rate - lost_day_intensity
+score = safety_training_intensity + iso_45001 - incident_rate - lost_day_intensity
 report = recordable_incidents, incident_rate, lost_days, safety_training_intensity, iso_45001`,
   narrative:
     "Incident and lost-day figures come from the mandatory injury register kept under D.Lgs. 81/08. Two recordable incidents occurred during the year (LTIFR ~20, around the sector median); safety training averages 12 hours per employee, above the statutory minimum. ISO 45001 certification is the main lever to strengthen the management system.",
@@ -849,9 +869,11 @@ report = recordable_incidents, incident_rate, lost_days, safety_training_intensi
 // (binding only for listed and state-controlled companies — non-listed
 // SMEs are evaluated against the *recommendation*, not the mandate).
 //
-// Variables — the numeric ones are the score components; the boolean
-// one(s) are surfaced in report = … as disclosure figures, not scored
-// (a yes/no flag has no meaningful 0–100 judgement range):
+// Variables — every entry contributes to the score with equal slider
+// weight by default. Numeric ones land on their calibrated 0..100
+// judgement range; booleans collapse the 0..1 endpoint pair, so `true`
+// maps to 100% and `false` to 0% — that's the binary "have the lever /
+// not" signal the narrative refers to.
 // - `independence_share`     — fraction of independent directors.
 //                               Higher is better.
 // - `women_share`            — fraction of women on the board.
@@ -875,9 +897,10 @@ report = recordable_incidents, incident_rate, lost_days, safety_training_intensi
 // the listed-company benchmark), 5 meetings/year, CEO and Chair
 // overlapping (the founder holds both roles — the most common
 // Italian SME pattern). With midpoint weights this lands around
-// 47/100 — governance is the area where Italian SMEs typically
-// score lowest, and the seed reflects that honestly. The CEO/Chair
-// split is disclosed, not scored.
+// 36/100 — governance is the area where Italian SMEs typically
+// score lowest, and the seed reflects that honestly. The narrative's
+// "highest-impact improvement" (separating CEO and Chair) shows up
+// as a 0-pt component pulling the average down.
 const CDA_SEED: MetricConfig = {
   isMaterial: true,
   inputs: [
@@ -914,7 +937,7 @@ const CDA_SEED: MetricConfig = {
   formula: `independence_share = independent_directors / board_size
 women_share = women_directors / board_size
 
-score = independence_share + women_share + board_meetings
+score = independence_share + women_share + board_meetings + ceo_chair_separated
 report = board_size, independence_share, women_share, board_meetings, ceo_chair_separated`,
   narrative:
     "The board has five members, typical for a family-controlled S.r.l., with one independent director and one woman; it met five times during the year. The CEO and Chair roles are currently held by the same person — separating them is the highest-impact governance improvement identified.",
@@ -955,9 +978,11 @@ report = board_size, independence_share, women_share, board_meetings, ceo_chair_
 // Directive 2019/1937 (whistleblowing — mandatory for >50-employee
 // companies since Dec 2023).
 //
-// Variables — the numeric ones are the score components; the boolean
-// one(s) are surfaced in report = … as disclosure figures, not scored
-// (a yes/no flag has no meaningful 0–100 judgement range):
+// Variables — every entry contributes to the score with equal slider
+// weight by default. Numeric ones land on their calibrated 0..100
+// judgement range; booleans collapse the 0..1 endpoint pair, so `true`
+// maps to 100% and `false` to 0% — that's the binary "have the lever /
+// not" signal the narrative refers to.
 // - `code_of_ethics`               — boolean: written code of ethics
 //                                     adopted and disseminated. The
 //                                     entry-level governance control.
@@ -986,9 +1011,10 @@ report = board_size, independence_share, women_share, board_meetings, ceo_chair_
 // heavier Modello 231, with minimal compliance training (1 h per
 // employee — the "we did the mandatory briefing" floor) and no
 // documented violations. With midpoint weights this lands around
-// 63/100 — the score now rests on two numeric components (compliance
-// training intensity and a clean violations record); the three
-// governance booleans are disclosed via report = …, not scored.
+// 65/100 — three of the five components score 100% (codice etico in
+// place, whistleblowing channel in place, clean violations record);
+// minimal compliance training and the missing Modello 231 are the
+// drag, the latter being the narrative's "main planned step".
 const ETHICS_AND_COMPLIANCE_SEED: MetricConfig = {
   isMaterial: true,
   inputs: [
@@ -1023,7 +1049,7 @@ const ETHICS_AND_COMPLIANCE_SEED: MetricConfig = {
   ],
   formula: `compliance_training_intensity = compliance_training_hours / total_employees
 
-score = compliance_training_intensity - compliance_violations
+score = code_of_ethics + model_231 + whistleblowing_channel + compliance_training_intensity - compliance_violations
 report = code_of_ethics, model_231, whistleblowing_channel, compliance_violations`,
   narrative:
     "A code of ethics and a whistleblowing channel (D.Lgs. 24/2023) are in place, the latter implemented on crossing the 50-employee threshold; no compliance violations were recorded during the year. The Modello 231 organisational model has not been adopted yet — increasingly requested by large customers, it is the main planned step.",
@@ -1120,7 +1146,7 @@ renewable_share = renewable_total / kwh_total
 reduction = (kwh_previous - kwh_total) / kwh_previous
 energy_intensity = kwh_total / revenue_eur
 
-score = renewable_share + reduction - energy_intensity
+score = renewable_share + reduction + iso_50001 - energy_intensity
 report = electricity_renewable_kwh, electricity_non_renewable_kwh, fuels_renewable_kwh, fuels_non_renewable_kwh, electricity_total, fuels_total, kwh_total, renewable_share, energy_intensity, iso_50001`,
   narrative:
     "Energy consumption is split between electricity (drawn from the grid against monthly utility invoices) and fuels (mainly natural gas for space heating; a small fleet contributes marginally). Renewable electricity is backed by a Guarantee-of-Origin supply contract — the entire renewable share lives in that column. The ~7% year-on-year drop follows a 2024 LED relamping of the production hall. ISO 50001 is not yet in place and is the main improvement lever identified for the next reporting cycle.",
@@ -1270,7 +1296,7 @@ const BIODIVERSITY_SEED: MetricConfig = {
   ],
   formula: `green_share = green_area_m2 / site_area_m2
 
-score = green_share + nearest_protected_km
+score = green_share + nearest_protected_km + biodiversity_plan
 report = site_area_m2, green_area_m2, green_share, nearest_protected_km, biodiversity_plan`,
   narrative:
     "Operations are confined to an existing industrial plot; about 20% of the site area is permeable or vegetated. The nearest protected area (Natura 2000) lies roughly 8 km away, so direct ecological impact is limited. No formal biodiversity action plan has been adopted.",

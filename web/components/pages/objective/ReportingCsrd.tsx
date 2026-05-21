@@ -201,7 +201,7 @@ function evaluateMetric(
   }));
   return {
     config,
-    rating: computeMetricRating(config),
+    rating: computeMetricRating(config, facts),
     components,
     disclosures,
     scoreFormula,
@@ -263,14 +263,39 @@ function narrativeFor(data: MetricEvalData): string {
     contribution: (c.share * c.normalized!) / 100,
     uplift: (c.share * (100 - c.normalized!)) / 100,
   }));
-  const top = withImpact.reduce((a, b) =>
-    a.contribution >= b.contribution ? a : b,
-  );
-  const bottom = withImpact.reduce((a, b) => (a.uplift >= b.uplift ? a : b));
-  if (top.c.name === bottom.c.name) {
-    return `Score: ${Math.round(data.rating)}/100. Single component: ${top.c.name} (${Math.round(top.c.normalized!)}% normalized).`;
+  const score = Math.round(data.rating);
+  // Genuinely single-component metric — describe its normalized level
+  // directly, since "highest" / "biggest opportunity" carry no
+  // information when there's nothing to rank against.
+  if (usable.length === 1) {
+    const only = usable[0];
+    return `Score: ${score}/100. Single component: ${only.name} (${Math.round(only.normalized!)}% normalized).`;
   }
-  return `Score: ${Math.round(data.rating)}/100. Highest contribution: ${top.c.name} (~${Math.round(top.contribution)} pts of the score). Greatest improvement opportunity: ${bottom.c.name} (~${Math.round(bottom.uplift)} pts to gain).`;
+  // Pick winners by impact, then collect any ties within a half-point
+  // of the leader so the sentence reads "A, B (~17 pts each)" instead
+  // of silently dropping equally-weighted components.
+  const maxContribution = Math.max(...withImpact.map((x) => x.contribution));
+  const maxUplift = Math.max(...withImpact.map((x) => x.uplift));
+  const topTies = withImpact.filter(
+    (x) => x.contribution >= maxContribution - 0.5,
+  );
+  const bottomTies = withImpact.filter((x) => x.uplift >= maxUplift - 0.5);
+  const topNames = topTies.map((x) => x.c.name).join(", ");
+  const bottomNames = bottomTies.map((x) => x.c.name).join(", ");
+  const ptsEach = topTies.length > 1 ? " each" : "";
+  const upliftEach = bottomTies.length > 1 ? " each" : "";
+  // Metric maxed out — no headroom left on any component, the
+  // "opportunity" phrasing would print ~0 pts and read as noise.
+  if (maxUplift < 0.5) {
+    return `Score: ${score}/100. All components at their maximum.`;
+  }
+  // Mirror case — nothing is delivering yet (raw inputs near 0
+  // across the board). Skip the contribution clause and lead with
+  // the opportunity, which is where the action is.
+  if (maxContribution < 0.5) {
+    return `Score: ${score}/100. Greatest improvement opportunity: ${bottomNames} (~${Math.round(maxUplift)} pts to gain${upliftEach}).`;
+  }
+  return `Score: ${score}/100. Highest contribution: ${topNames} (~${Math.round(maxContribution)} pts of the score${ptsEach}). Greatest improvement opportunity: ${bottomNames} (~${Math.round(maxUplift)} pts to gain${upliftEach}).`;
 }
 
 // Aggregates rating × materiality for a list of metric evaluations.
@@ -656,17 +681,25 @@ export default function ReportingCsrd() {
               </tr>
             </thead>
             <tbody>
-              {materialRows.map(({ meta, weight }) => {
+              {materialRows.map(({ meta, data, weight }) => {
+                // `totalMateriality` is the sum of weights of rows that
+                // actually produced a rating — same denominator the
+                // executive summary uses. A row whose formula didn't
+                // evaluate doesn't contribute to the overall score, so
+                // its share is "—" rather than a number that would push
+                // the column past 100%.
                 const share =
-                  totalMateriality === 0
-                    ? 0
+                  data.rating === null || totalMateriality === 0
+                    ? null
                     : (weight / totalMateriality) * 100;
                 return (
                   <tr key={meta.id}>
                     <td style={styles.tdLeft}>{meta.title}</td>
                     <td style={styles.tdLeftMono}>{meta.esrs?.code ?? "—"}</td>
                     <td style={styles.tdRightMono}>{weight}</td>
-                    <td style={styles.tdRightMono}>{share.toFixed(1)}%</td>
+                    <td style={styles.tdRightMono}>
+                      {share === null ? "—" : `${share.toFixed(1)}%`}
+                    </td>
                   </tr>
                 );
               })}
@@ -810,8 +843,15 @@ function MetricSection({
   data: MetricEvalData;
   styles: ReportStyles;
 }) {
+  // Mirrors the share rule in the Materiality assessment table: a
+  // metric whose rating didn't compute contributes nothing to the
+  // overall score, so its effective share is "—" rather than a number
+  // that would mislead the reader into thinking the topic still
+  // carries weight.
   const share =
-    totalMateriality === 0 ? 0 : (weight / totalMateriality) * 100;
+    data.rating === null || totalMateriality === 0
+      ? null
+      : (weight / totalMateriality) * 100;
   // Slicer fallback: when the formula doesn't compile there's no AST
   // to slice, so `scoreFormula` is empty — show the raw source then.
   const scoreFormulaText =
@@ -825,8 +865,8 @@ function MetricSection({
           {title} <span style={styles.metricCode}>· {esrs?.code ?? "—"}</span>
         </h3>
         <p style={styles.metricSubtitle}>
-          {esrs?.topic ?? "—"} · materiality {share.toFixed(1)}% (raw{" "}
-          {weight})
+          {esrs?.topic ?? "—"} · materiality{" "}
+          {share === null ? "—" : `${share.toFixed(1)}%`} (raw {weight})
         </p>
       </header>
 

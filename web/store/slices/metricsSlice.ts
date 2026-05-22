@@ -1790,6 +1790,15 @@ const COMPANY_PROFILE_SEED: MetricConfig = {
       required: true,
       nonNegative: true,
     },
+    // VSME §24 — the undertaking's legal name. Not itemised among the
+    // §24(e) datapoints (legal form, NACE, financials, headcount,
+    // country), but a sustainability statement is a document *about* a
+    // named entity: the Reporting CSRD header reads this to attribute
+    // the report instead of leaving it anonymous. Surfaced only in the
+    // header — deliberately kept out of the `report = …` line so it
+    // isn't also duplicated as a row inside the B1 disclosure block.
+    // `required` so the guided editor flags a blank.
+    { name: "legal_name", type: "string", label: "Legal name", required: true },
     { name: "legal_form", type: "string", label: "Legal form", required: true },
     {
       name: "nace_code",
@@ -1857,6 +1866,7 @@ const COMPANY_PROFILE_SEED: MetricConfig = {
   values: {
     reports_comprehensive: true,
     reporting_year: 2024,
+    legal_name: "Rossi Manifatture S.r.l.",
     legal_form: "S.r.l.",
     nace_code: "C25 — Manufacture of fabricated metal products",
     balance_sheet_eur: 2200000,

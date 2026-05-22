@@ -47,7 +47,7 @@ export const GUIDED_CONFIGS: GuidedConfig[] = [
       {
         title: "Identification",
         helper: "VSME §24(e) — legal form, NACE sector, country of operations.",
-        inputs: ["legal_form", "nace_code", "country"],
+        inputs: ["legal_name", "legal_form", "nace_code", "country"],
       },
       {
         title: "Size & Operations",

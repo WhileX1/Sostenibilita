@@ -432,8 +432,32 @@ export default function ReportingCsrd() {
       ? `FY ${reportingYearValue}`
       : "the current reporting year";
 
+  // Undertaking legal name from B1 — names the report's subject in the
+  // document header so the statement isn't anonymous. Empty string on a
+  // migrated assessment whose B1 hasn't been filled in yet (or one a
+  // user cleared); the header then omits the line rather than printing
+  // a broken-looking placeholder.
+  const legalNameValue = useAppSelector(
+    (s) => s.metrics.byId["general/company-profile"]?.values["legal_name"],
+  );
+  const companyName =
+    typeof legalNameValue === "string" ? legalNameValue.trim() : "";
+
   const handlePrint = () => {
-    if (typeof window !== "undefined") window.print();
+    if (typeof window === "undefined") return;
+    // The browser derives the "Save as PDF" filename from document.title
+    // — left alone it saves as the app title ("Sostenibilità.pdf"). Swap
+    // in a dated, report-specific name for the duration of the print
+    // dialog, matching the JSON export's `sostenibilita-<date>` stem, and
+    // restore on `afterprint` (fires whether the user saves or cancels).
+    const previousTitle = document.title;
+    document.title = `sostenibilita-${generatedAt}`;
+    const restore = () => {
+      document.title = previousTitle;
+      window.removeEventListener("afterprint", restore);
+    };
+    window.addEventListener("afterprint", restore);
+    window.print();
   };
 
   // The four persisted slices live in distinct selectors so the
@@ -586,6 +610,7 @@ export default function ReportingCsrd() {
       <header style={styles.docHeader}>
         <div style={styles.docHeaderText}>
           <h1 style={styles.docTitle}>Sustainability Statement</h1>
+          {companyName && <p style={styles.docCompany}>{companyName}</p>}
           <p style={styles.docSubtitle}>
             CSRD-style self-assessment · for {reportingYearLabel} ·
             generated {generatedAt}

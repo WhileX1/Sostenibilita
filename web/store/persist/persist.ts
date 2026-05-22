@@ -92,7 +92,14 @@ const STORAGE_KEY = "sostenibilita:state";
 // electricity row — fuels default to 0 because the legacy shape
 // didn't separate them. The VSME §29 disclosure table then renders
 // real numbers instead of zeros for users who upgrade in place.
-const SCHEMA_VERSION = 8;
+//
+// v9: Company Profile gained a `legal_name` input so the Reporting
+// CSRD header can name the undertaking — before v9 the statement was
+// anonymous, identified only by legal form, NACE and country.
+// Migration in `migrateCompanyProfileLegalName` prepends the input
+// with an empty value (the user fills in their own name; the factory
+// seed's demo name must not leak into a real assessment).
+const SCHEMA_VERSION = 9;
 
 // Map of old → new input names for the Company Profile metric. Used
 // to relabel the persisted `inputs`/`values` for v3 blobs as they
@@ -406,6 +413,7 @@ function sanitize(state: PersistedState): PersistedState {
       };
       if (m.id === "general/company-profile") {
         migrateCompanyProfileInputs(persisted);
+        migrateCompanyProfileLegalName(persisted);
       }
       // v7 → v8: Energy Consumption gained the four-cell VSME §29
       // grid. Shape-detection inside the migration short-circuits
@@ -530,6 +538,7 @@ const KNOWN_SCHEMA_VERSIONS: ReadonlySet<number> = new Set([
   5,
   6,
   7,
+  8,
   SCHEMA_VERSION,
 ]);
 
@@ -551,6 +560,23 @@ function migrateCompanyProfileInputs(c: MetricConfig): void {
       delete c.values[oldName];
     }
   }
+}
+
+// v8 → v9: add the `legal_name` input to a Company Profile config that
+// pre-dates it. Prepends the input definition and an empty value — the
+// user types their own name (the factory seed's demo name must never
+// be injected into a real assessment). Idempotent and shape-based: a
+// no-op once `legal_name` is present, so it's harmless on an already-v9
+// config. Runs before `reconcileValues`, which keeps the empty string
+// verbatim and so preserves the slice's values-keys-match-input-names
+// invariant.
+function migrateCompanyProfileLegalName(c: MetricConfig): void {
+  if (c.inputs.some((inp) => inp.name === "legal_name")) return;
+  c.inputs = [
+    { name: "legal_name", type: "string", label: "Legal name", required: true },
+    ...c.inputs,
+  ];
+  c.values = { legal_name: "", ...c.values };
 }
 
 // v7 → v8: reshape Energy Consumption from the legacy

@@ -94,6 +94,15 @@ export const reportingCsrd = {
     letterSpacing: "0.01em",
   } as CSSProperties,
 
+  // Undertaking legal name — names the report's subject between the
+  // document title and the FY/date subtitle. Heavier than the subtitle
+  // so the reader sees *whose* statement this is at a glance.
+  docCompany: {
+    margin: 0,
+    fontSize: "15px",
+    fontWeight: 600,
+  } as CSSProperties,
+
   docSubtitle: {
     margin: 0,
     fontSize: "12px",

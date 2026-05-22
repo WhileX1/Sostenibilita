@@ -5,8 +5,7 @@
 import { tokenize } from "./tokenize";
 import { parse } from "./parse";
 import { evaluate } from "./evaluate";
-import type { Program, Result, Value } from "./types";
-import type { EvalResult } from "./evaluate";
+import type { Program, Result } from "./types";
 
 export type {
   FormulaError,
@@ -32,20 +31,6 @@ export function compile(src: string): Result<Program> {
   const t = tokenize(src);
   if (!t.ok) return t;
   return parse(t.value);
-}
-
-// Compile + run in one shot. Useful for tests and for the runner that the
-// "Rating ESG" aggregator will use; the editor uses `compile` then a
-// separate `evaluate` so it can re-run the same AST against changing input
-// values without re-parsing.
-export function run(
-  src: string,
-  inputs: Record<string, Value>,
-  facts: Record<string, Value> = {},
-): Result<EvalResult> {
-  const compiled = compile(src);
-  if (!compiled.ok) return compiled;
-  return evaluate(compiled.value, inputs, facts);
 }
 
 export { evaluate };

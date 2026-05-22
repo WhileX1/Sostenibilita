@@ -69,7 +69,7 @@ The shell takes three steps to keep cold-load first paint flash-free.
 
 ### Wallpaper preload + body-level fallback
 
-The desktop wallpaper (`/windows_og_background.jpg`) lives in two places that look redundant on purpose:
+The desktop wallpaper (`/windows_og_background.jpg` — Windows XP's "Bliss" image, the one XP-era asset in an otherwise Win2K shell) lives in two places that look redundant on purpose:
 
 1. The **theme** sets `backgroundImage` on `desktop.root` (the JS-side desktop component). This is what the user sees once React hydrates.
 2. **`globals.css`** sets the same `background-image` on `<body>`, plus a solid `background-color: #4a7ba0` matching the wallpaper's dominant sky tone.

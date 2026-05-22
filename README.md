@@ -23,7 +23,7 @@ L'utente compila 17 indicatori ESRS (E1–E5, S1, G1) — gli stessi che la VSME
 - **Strategy** per la materialità cross-metrica: uno slider 0–10 per indicatore, con quote normalizzate live.
 - **Rating ESG** aggregato (overall + sotto-score Environmental / Social / Governance) e **Reporting CSRD** stampabile in PDF, esportabile in JSON, e re-importabile.
 - **Materiality switch** per le metriche topical scorate: chi non valuta un'area deve dichiararne il motivo.
-- **Shell Win2K**: desktop con icone, taskbar, Start menu, finestre, notifiche stile Win2K, persistenza in `localStorage` + IndexedDB per i documenti.
+- **Shell Win2K**: desktop con icone, taskbar, Start menu, finestre, notifiche stile Win2K, persistenza in `localStorage` + IndexedDB per i documenti. Lo sfondo del desktop è il "Bliss" di Windows XP — l'unico asset non-Win2k, un anacronismo deliberato.
 
 ## I pezzi tecnici interessanti
 

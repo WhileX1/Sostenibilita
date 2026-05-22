@@ -133,10 +133,3 @@ export const TABLE_SCHEMAS: Record<string, TableSchema[]> = {
 export function getTableSchemas(metricId: string): TableSchema[] {
   return TABLE_SCHEMAS[metricId] ?? [];
 }
-
-export function getTableSchema(
-  metricId: string,
-  name: string,
-): TableSchema | undefined {
-  return getTableSchemas(metricId).find((t) => t.name === name);
-}

@@ -545,13 +545,30 @@ export default function ReportingCsrd() {
       // file without aborting the whole import.
       const attachmentCount = Object.keys(result.attachments).length;
       void (async () => {
-        if (attachmentCount > 0) await applyAttachments(result.attachments);
+        let attachmentsFailed = false;
+        if (attachmentCount > 0) {
+          try {
+            await applyAttachments(result.attachments);
+          } catch {
+            // Attachments live in IndexedDB (evidence, not configuration).
+            // A write failure — private-mode storage, quota — must not
+            // abort importing the assessment data itself: hydrate anyway
+            // and tell the user the evidence didn't come along.
+            attachmentsFailed = true;
+          }
+        }
         dispatch(hydrate(result.state));
-        notifySuccess(
-          attachmentCount > 0
-            ? `Imported ${file.name} (${attachmentCount} attachment${attachmentCount === 1 ? "" : "s"} restored)`
-            : `Imported ${file.name}`,
-        );
+        if (attachmentsFailed) {
+          notifyError(
+            `Imported ${file.name}, but the attachments could not be restored.`,
+          );
+        } else {
+          notifySuccess(
+            attachmentCount > 0
+              ? `Imported ${file.name} (${attachmentCount} attachment${attachmentCount === 1 ? "" : "s"} restored)`
+              : `Imported ${file.name}`,
+          );
+        }
       })();
     };
     reader.readAsText(file);

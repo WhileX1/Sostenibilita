@@ -448,15 +448,6 @@ export const AREAS: WindowArea[] = [
   "Objective",
 ];
 
-// Every registered window in an area, including the area's folder shell
-// when one exists. Kept around for callers that want the *complete* list
-// — not used by the Start menu (which wants pages only) or the folder
-// view (which wants pages only). Use `pagesByArea` or `folderChildren`
-// instead when those are the real intent.
-export function windowsByArea(area: WindowArea): WindowDefinition[] {
-  return WINDOW_DEFINITIONS.filter((w) => w.area === area);
-}
-
 // Real content windows in an area — folders excluded. Used by the Start
 // menu: each E/S/G/General submenu lists the area's pages, and the
 // Objective rows render flat (a folder grouping for three output windows
@@ -488,10 +479,6 @@ export function allFolders(): WindowDefinition[] {
 
 export function getWindow(id: string): WindowDefinition | undefined {
   return WINDOW_REGISTRY[id];
-}
-
-export function findWindowByRoute(route: string): WindowDefinition | undefined {
-  return WINDOW_DEFINITIONS.find((w) => w.route === route);
 }
 
 // Resolves the SVG icon for a window. Files live at

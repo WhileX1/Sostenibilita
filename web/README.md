@@ -1,6 +1,6 @@
 # Sostenibilità
 
-ESG self-assessment for Italian SMEs in **Windows 2000** style. Fill in 15 ESRS indicators (E1–E5, S1–S4, G1), edit the formulas with a small custom DSL, get a 0–100 ESG rating, and print the sustainability statement in CSRD format.
+ESG self-assessment for Italian SMEs in **Windows 2000** style. Fill in 17 ESRS indicators (E1–E5, S1, G1), edit the formulas with a small custom DSL, get a 0–100 ESG rating, and print the sustainability statement in CSRD format.
 
 School project — does not replace an official CSRD statement under Directive (EU) 2022/2464.
 
@@ -29,7 +29,7 @@ npx tsx lib/formula/smoke.mts   # 72 DSL smoke tests
 - **Strategy** for cross-metric materiality: a 0–10 slider per indicator with live-normalised shares.
 - Aggregated **ESG rating** (overall + Environmental / Social / Governance sub-scores) and printable **CSRD reporting** as PDF.
 - Per-metric **materiality switch**: anyone who doesn't assess a topic must declare why, as the framework requires.
-- **Win2K shell**: desktop with icons, taskbar, Start menu, centered or maximized window, persistence in `localStorage`.
+- **Win2K shell**: desktop with icons, taskbar, Start menu, centered or maximized window, persistence in `localStorage`. The desktop wallpaper is Windows XP's "Bliss" — the one XP-era asset in an otherwise Win2K shell.
 
 ## Stack
 

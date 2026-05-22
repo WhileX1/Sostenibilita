@@ -3,7 +3,6 @@ import {
   configureStore,
   type Action,
 } from "@reduxjs/toolkit";
-import counterReducer from "./slices/counterSlice";
 import windowsReducer from "./slices/windowsSlice";
 import desktopIconsReducer from "./slices/desktopIconsSlice";
 import esgReducer from "./slices/esgSlice";
@@ -15,7 +14,6 @@ import {
 } from "./persist/persist";
 
 const rootReducer = combineReducers({
-  counter: counterReducer,
   windows: windowsReducer,
   desktopIcons: desktopIconsReducer,
   esg: esgReducer,

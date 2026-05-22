@@ -134,16 +134,8 @@ const slice = createSlice({
       }
       state.byId[id] = target;
     },
-
-    // Re-seed every icon to its auto-layout slot. Useful for a future
-    // "auto arrange" affordance; nothing calls it yet.
-    resetIconPositions: (state) => {
-      DESKTOP_ITEMS.forEach((def, i) => {
-        state.byId[def.id] = autoPosition(i, DESKTOP_ITEMS.length);
-      });
-    },
   },
 });
 
-export const { setIconPosition, resetIconPositions } = slice.actions;
+export const { setIconPosition } = slice.actions;
 export default slice.reducer;

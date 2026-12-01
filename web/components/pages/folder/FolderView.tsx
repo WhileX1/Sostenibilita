@@ -171,8 +171,8 @@ export function FolderView({ area }: { area: WindowArea }) {
 
   return (
     <div style={theme.pages.folderView.root}>
-      <aside style={theme.pages.folderView.sidebar} aria-label="Accesso rapido">
-        <div style={theme.pages.folderView.sidebarTitle}>Accesso rapido</div>
+      <aside style={theme.pages.folderView.sidebar} aria-label="Quick access">
+        <div style={theme.pages.folderView.sidebarTitle}>Quick access</div>
         <SidebarItem
           label="Desktop"
           iconSrc={DESKTOP_ICON}
